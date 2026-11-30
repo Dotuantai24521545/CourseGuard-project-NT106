@@ -215,10 +215,16 @@ namespace CourseGuard.Backend.Controllers
                 "Neu ban khong thuc hien yeu cau nay, vui long doi mat khau ngay lap tuc.\n\n" +
                 "CourseGuard Security Team";
 
-            EmailQueueService.QueueEmail(
+            var emailResult = await EmailQueueService.QueueEmail(
                 user.Email,
                 "CourseGuard - Xac thuc dang nhap OTP",
                 emailBody);
+
+            if (!emailResult.Success)
+            {
+                LastErrorMessage = "Lỗi gửi mail OTP";
+                return LoginResultModel.Failed();
+            }
 
             return LoginResultModel.MfaRequired(user);
         }

@@ -171,18 +171,35 @@ namespace CourseGuard.Frontend.UserControls.Admin
 
         private async void LoadData()
         {
+            await LoadDataAsync();
+        }
+
+        private async Task LoadDataAsync()
+        {
             if (this.InvokeRequired)
             {
-                this.Invoke(new MethodInvoker(LoadData));
+                await (Task)this.Invoke(new Func<Task>(LoadDataAsync));
                 return;
             }
+
+            // Đọc toàn bộ giá trị bộ lọc trên luồng UI trước khi await I/O
+            string usernameFilter = txt_Username.Text.Trim();
+            string fullNameFilter = txt_FullName.Text.Trim();
+            string emailFilter = txt_Email.Text.Trim();
             string status = cb_StatusFilter.SelectedItem?.ToString() ?? "ALL";
-            string role = (cb_roleID.SelectedItem == null || cb_roleID.Text == "Select Role") ? "ALL" : cb_roleID.Text.ToUpper();
+            string role = (cb_roleID.SelectedItem == null || cb_roleID.Text == "Select Role")
+                ? "ALL"
+                : cb_roleID.Text.ToUpper();
 
             this.ShowSkeleton(SkeletonType.FormWithTable);
             try
             {
-                var list = _userService.SearchUsers(txt_Username.Text.Trim(), txt_FullName.Text.Trim(), txt_Email.Text.Trim(), status, role);
+                var list = await _userService.SearchUsersAsync(
+                    usernameFilter,
+                    fullNameFilter,
+                    emailFilter,
+                    status,
+                    role);
 
                 dataGridView1.DataSource = list;
 
@@ -237,7 +254,7 @@ namespace CourseGuard.Frontend.UserControls.Admin
                 {
                     CourseGuard.Frontend.Theme.MetaTheme.ShowModernDialog("Thêm user thành công.");
                     ClearForm();
-                    LoadData();
+                    await LoadDataAsync();
                 }
                 else
                 {
@@ -276,7 +293,7 @@ namespace CourseGuard.Frontend.UserControls.Admin
                                 if (success)
                                 {
                                     CourseGuard.Frontend.Theme.MetaTheme.ShowModernDialog("Xóa thành công!");
-                                    LoadData(); 
+                                    await LoadDataAsync();
                                 }
                                 else
                                 {
@@ -347,13 +364,13 @@ namespace CourseGuard.Frontend.UserControls.Admin
                             this.ShowSkeleton(SkeletonType.FormWithTable);
                             try
                             {
-                                bool success = await Task.Run(() => _userService.ApproveUserRequest(userId, action));
+                                bool success = await _userService.ApproveUserRequestAsync(userId, action);
                                 if (success)
                                 {
                                     CourseGuard.Frontend.Theme.MetaTheme.ShowModernDialog(action == "RESET"
                                         ? "Đã gửi mật khẩu tạm thời qua email cho user."
                                         : "Thực hiện thành công!");
-                                    LoadData();
+                                    await LoadDataAsync();
                                 }
                                 else
                                 {
