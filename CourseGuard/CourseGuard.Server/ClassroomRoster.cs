@@ -1,28 +1,70 @@
+internal enum ClassroomAddFailure
+{
+    None,
+    RoomFull,
+    RoomClosed
+}
+
 /// <summary>
 /// Thread-safe list of signaling connections per classroom session. One connection per user per
 /// session: a reconnect replaces the previous socket instead of doubling every forwarded signal.
-/// Free of ASP.NET types so the rules can be unit tested.
+/// Also tracks a per-session close version under the same lock so in-flight student joins cannot
+/// slip past a concurrent room close. Free of ASP.NET types so the rules can be unit tested.
 /// </summary>
 internal sealed class ClassroomRoster<TPeer> where TPeer : class
 {
     private sealed record Entry(Guid Key, int User, int Session, TPeer Peer);
     private readonly object sync = new();
     private readonly Dictionary<Guid, Entry> entries = new();
+    private readonly Dictionary<int, long> closeVersions = new();
 
-    public sealed record AddResult(bool Accepted, IReadOnlyList<TPeer> Replaced);
+    public sealed record AddResult(bool Accepted, IReadOnlyList<TPeer> Replaced, ClassroomAddFailure Failure = ClassroomAddFailure.None);
+
+    /// <summary>Captures the session's close version before checking DB access so a concurrent
+    /// <see cref="CloseSession"/> is observed atomically when <see cref="Add"/> runs.</summary>
+    public long GetCloseVersion(int session)
+    {
+        lock (sync)
+            return closeVersions.TryGetValue(session, out var version) ? version : 0;
+    }
 
     /// <summary>Adds a connection. Older connections of the same user in the same session are
-    /// removed and returned so the caller can close them. Rejected when the room is full.</summary>
-    public AddResult Add(Guid key, int user, int session, TPeer peer, int maxConnectionsPerSession)
+    /// removed and returned so the caller can close them. Rejected when the session was closed
+    /// after <paramref name="expectedCloseVersion"/> was captured, or when the room is full.</summary>
+    public AddResult Add(Guid key, int user, int session, TPeer peer, int maxConnectionsPerSession, long? expectedCloseVersion = null)
     {
         lock (sync)
         {
+            if (expectedCloseVersion.HasValue)
+            {
+                long currentVersion = closeVersions.TryGetValue(session, out var version) ? version : 0;
+                if (currentVersion != expectedCloseVersion.Value)
+                    return new(false, Array.Empty<TPeer>(), ClassroomAddFailure.RoomClosed);
+            }
             var replaced = entries.Values.Where(e => e.Session == session && e.User == user).ToList();
             int others = entries.Values.Count(e => e.Session == session && e.User != user);
-            if (others >= maxConnectionsPerSession) return new(false, Array.Empty<TPeer>());
+            if (others >= maxConnectionsPerSession) return new(false, Array.Empty<TPeer>(), ClassroomAddFailure.RoomFull);
             foreach (var entry in replaced) entries.Remove(entry.Key);
             entries[key] = new(key, user, session, peer);
-            return new(true, replaced.Select(e => e.Peer).ToList());
+            return new(true, replaced.Select(e => e.Peer).ToList(), ClassroomAddFailure.None);
+        }
+    }
+
+    /// <summary>Atomically advances the session close version and returns every connection in the
+    /// session except those matched by <paramref name="exceptUser"/>, so the caller can close them.
+    /// Together with the version check in <see cref="Add"/>, no student can register after this call
+    /// with an access check made while the room was still open.
+    /// Entries stay registered until their socket ends: <see cref="Remove"/> then reports the leave,
+    /// so the teacher's page drops the student's tile like for any other disconnect.</summary>
+    public IReadOnlyList<TPeer> CloseSession(int session, Func<int, bool>? exceptUser = null)
+    {
+        lock (sync)
+        {
+            closeVersions[session] = (closeVersions.TryGetValue(session, out var version) ? version : 0) + 1;
+            return entries.Values
+                .Where(e => e.Session == session && (exceptUser is null || !exceptUser(e.User)))
+                .Select(e => e.Peer)
+                .ToList();
         }
     }
 

@@ -71,10 +71,13 @@ internal sealed class ClassroomApi
         });
     }
     internal record Opened(bool IsOpened);
-    /// <summary>Ends the signaling connections of everyone but the teacher once the room is closed.</summary>
+    /// <summary>Ends the signaling connections of everyone but the teacher once the room is closed,
+    /// and advances the session close version atomically so in-flight student joins cannot slip in.</summary>
     public void DisconnectStudents(int session,int teacherId)
     {
-        foreach(var peer in roster.InSession(session,exceptUser:user=>user==teacherId))
+        foreach(var entry in tickets.Where(t=>t.Value.Session==session&&t.Value.User!=teacherId))
+            tickets.TryRemove(entry.Key,out _);
+        foreach(var peer in roster.CloseSession(session,exceptUser:user=>user==teacherId))
             peer.Close(CloseRoomClosed,"room-closed");
     }
     private static async Task<string?> Role(CourseGuardDbContext db,int user,int session,CancellationToken ct)
@@ -87,6 +90,7 @@ internal sealed class ClassroomApi
     private async Task Run(HttpContext ctx,CourseGuardDbContext db,int user,int session)
     {
         if(!ctx.WebSockets.IsWebSocketRequest){ctx.Response.StatusCode=400;return;}
+        long closeVersion=roster.GetCloseVersion(session);
         string? role=await Role(db,user,session,ctx.RequestAborted);
         if(role is null){ctx.Response.StatusCode=403;return;}
         var account=db.GetUserById(user)!;
@@ -95,10 +99,19 @@ internal sealed class ClassroomApi
         lifetime.CancelAfter(TimeSpan.FromHours(2));var ct=lifetime.Token;
         var queue=Channel.CreateBounded<byte[]>(128);var key=Guid.NewGuid();
         var self=new Peer(user,queue,socket,lifetime);
-        var added=roster.Add(key,user,session,self,MaxConnectionsPerSession);
+        long? expectedCloseVersion=role=="teacher"?null:closeVersion;
+        var added=roster.Add(key,user,session,self,MaxConnectionsPerSession,expectedCloseVersion);
         if(!added.Accepted)
         {
-            await socket.CloseAsync(WebSocketCloseStatus.PolicyViolation,"room-full",CancellationToken.None);
+            using var closeTimeout=new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            try
+            {
+                if(added.Failure==ClassroomAddFailure.RoomClosed)
+                    await socket.CloseOutputAsync((WebSocketCloseStatus)CloseRoomClosed,"room-closed",closeTimeout.Token);
+                else
+                    await socket.CloseOutputAsync(WebSocketCloseStatus.PolicyViolation,"room-full",closeTimeout.Token);
+            }
+            catch(OperationCanceledException){}catch(WebSocketException){}
             return;
         }
         // A reconnect or a second window replaces the older socket so signals are not delivered twice.

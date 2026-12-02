@@ -81,6 +81,86 @@ static class RealtimeStorageTests
         var concurrent = new ClassroomRoster<string>();
         Parallel.For(0, 200, i => concurrent.Add(Guid.NewGuid(), 7, 1, "s" + i, 32));
         check(concurrent.InSession(1).Count == 1, "classroom: concurrent reconnects keep exactly one connection per user");
+
+        CloseSynchronization(check);
+    }
+
+    static void CloseSynchronization(Action<bool, string> check)
+    {
+        var roster = new ClassroomRoster<string>();
+        roster.Add(Guid.NewGuid(), 1, 10, "teacher", 32);
+        var studentInRoom = Guid.NewGuid();
+        roster.Add(studentInRoom, 2, 10, "student-in-room", 32);
+        roster.Add(Guid.NewGuid(), 9, 20, "other-session-student", 32);
+
+        // Student 3 passes DB check before teacher closes room, then reaches Add after CloseSession.
+        long student3Version = roster.GetCloseVersion(10);
+        long otherSessionVersion = roster.GetCloseVersion(20);
+        var evicted = roster.CloseSession(10, exceptUser: u => u == 1);
+        check(evicted.SequenceEqual(new[] { "student-in-room" }), "classroom close: returns connected students to close and keeps teacher");
+        check(roster.Remove(studentInRoom), "classroom close: closed student's socket ending still announces the leave to the teacher");
+        check(roster.InSession(10).SequenceEqual(new[] { "teacher" }), "classroom close: closed student is gone once its socket ends");
+
+        var lateJoin = roster.Add(Guid.NewGuid(), 3, 10, "student-late", 32, expectedCloseVersion: student3Version);
+        check(!lateJoin.Accepted && lateJoin.Failure == ClassroomAddFailure.RoomClosed,
+            "classroom close: rejects in-flight student join whose close version is stale");
+        check(roster.InSession(10, exceptUser: u => u == 1).Count == 0,
+            "classroom close: rejected in-flight student is not registered");
+
+        // Closing session 10 must not interfere with session 20.
+        check(roster.Add(Guid.NewGuid(), 10, 20, "other-session-join", 32, expectedCloseVersion: otherSessionVersion).Accepted,
+            "classroom close: closing one session does not block joins in another session");
+        check(roster.InSession(20).Count == 2, "classroom close: other session participants stay connected");
+
+        // Re-opening lets a fresh student read the new close version and join.
+        long reopenedVersion = roster.GetCloseVersion(10);
+        check(reopenedVersion > student3Version, "classroom close: close version advances on close");
+        check(roster.Add(Guid.NewGuid(), 3, 10, "student-reopened", 32, expectedCloseVersion: reopenedVersion).Accepted,
+            "classroom close: fresh join succeeds after room reopens");
+
+        // Teacher can still reconnect without being gated by student closeVersion.
+        check(roster.Add(Guid.NewGuid(), 1, 10, "teacher-reconnect", 32, expectedCloseVersion: null).Accepted,
+            "classroom close: teacher connection is not blocked by close version");
+
+        // Concurrent stress test mirroring ClassroomApi.Run (GetCloseVersion -> DB check -> Add)
+        // racing against DisconnectStudents (DB is_opened=false -> CloseSession).
+        bool anyStudentMissed = false;
+        for (int round = 0; round < 40 && !anyStudentMissed; round++)
+        {
+            var raceRoster = new ClassroomRoster<PeerState>();
+            raceRoster.Add(Guid.NewGuid(), 1, 77, new PeerState(), 128);
+            bool dbOpened = true;
+            var accepted = new System.Collections.Concurrent.ConcurrentBag<PeerState>();
+
+            var joinTask = Task.Run(() => Parallel.For(2, 42, studentId =>
+            {
+                long versionBeforeDb = raceRoster.GetCloseVersion(77);
+                if (!Volatile.Read(ref dbOpened)) return;
+                if ((studentId & 1) == 0) Thread.Yield();
+                var peer = new PeerState();
+                var res = raceRoster.Add(Guid.NewGuid(), studentId, 77, peer, 128, expectedCloseVersion: versionBeforeDb);
+                if (res.Accepted) accepted.Add(peer);
+            }));
+
+            var closeTask = Task.Run(() =>
+            {
+                Thread.Yield();
+                Volatile.Write(ref dbOpened, false);
+                foreach (var peer in raceRoster.CloseSession(77, exceptUser: u => u == 1))
+                    peer.Closed = true;
+            });
+
+            Task.WaitAll(joinTask, closeTask);
+            // Every student still registered after the close, and every accepted join, must have been told to close.
+            if (raceRoster.InSession(77, exceptUser: u => u == 1).Any(p => !p.Closed) || accepted.Any(p => !p.Closed))
+                anyStudentMissed = true;
+        }
+        check(!anyStudentMissed, "classroom close: concurrent joins and close never leave an unclosed student");
+    }
+
+    sealed class PeerState
+    {
+        public volatile bool Closed;
     }
 
     static void SignalRules(Action<bool, string> check)
