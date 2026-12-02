@@ -7,12 +7,13 @@ using System.Threading.Channels;
 using System.Collections.Concurrent;
 using CourseGuard.Backend.Data;
 using Npgsql;
-internal sealed class ClassroomApi
+internal sealed class ClassroomApi(TimeProvider? clock = null)
 {
     // Close codes understood by Frontend/WebRTC/relay-signaling.js: the client must not auto-reconnect.
     internal const int CloseReplaced = 4000;
     internal const int CloseRoomClosed = 4001;
     private const int MaxConnectionsPerSession = 32;
+    private readonly TimeProvider clock = clock ?? TimeProvider.System;
     private sealed record Ticket(int User,int Session,DateTimeOffset Expires);
     private sealed class Peer(int user,Channel<byte[]> queue,WebSocket socket,CancellationTokenSource lifetime)
     {
@@ -52,21 +53,30 @@ internal sealed class ClassroomApi
             if(updated&&!input.IsOpened)DisconnectStudents(session,teacher);
             return Results.Ok(updated);
         }).RequireAuthorization(p=>p.RequireRole("TEACHER"));
-        api.MapGet("/classroom/ice-servers",()=>Results.Ok(IceServerConfig.FromEnvironment()));
+        api.MapGet("/classroom/{session:int}/ice-servers",async(int session,ClaimsPrincipal p,CourseGuardDbContext db,HttpContext ctx,CancellationToken ct)=>
+        {
+            int user=int.Parse(p.FindFirstValue(ClaimTypes.NameIdentifier)!);
+            var issued=await IceServerConfig.IssueForSessionAsync(
+                user,session,(u,s,token)=>Role(db,u,s,token),IceServerConfig.FromEnvironment,clock,ct);
+            if(!issued.Allowed)return Results.Forbid();
+            ctx.Response.Headers.CacheControl="no-store";
+            return Results.Ok(issued.Servers);
+        });
         api.MapPost("/classroom/{session:int}/ticket",async(int session,ClaimsPrincipal p,CourseGuardDbContext db,CancellationToken ct)=>
         {
             int user=int.Parse(p.FindFirstValue(ClaimTypes.NameIdentifier)!);
             if(await Role(db,user,session,ct) is null)return Results.Forbid();
-            foreach(var entry in tickets.Where(t=>t.Value.Expires<=DateTimeOffset.UtcNow))tickets.TryRemove(entry.Key,out _);
+            var now=clock.GetUtcNow();
+            foreach(var entry in tickets.Where(t=>t.Value.Expires<=now))tickets.TryRemove(entry.Key,out _);
             string key=Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-            tickets[key]=new(user,session,DateTimeOffset.UtcNow.AddSeconds(30));
+            tickets[key]=new(user,session,now.AddSeconds(30));
             return Results.Ok(new {ticket=key});
         });
         api.MapGet("/classroom/stream",async(HttpContext ctx,CourseGuardDbContext db)=>
             await Run(ctx,db,int.Parse(ctx.User.FindFirstValue(ClaimTypes.NameIdentifier)!),int.TryParse(ctx.Request.Query["classId"],out var id)?id:0));
         app.MapGet("/classroom-relay",async(HttpContext ctx,CourseGuardDbContext db)=>
         {
-            if(!tickets.TryRemove(ctx.Request.Query["ticket"].ToString(),out var ticket)||ticket.Expires<=DateTimeOffset.UtcNow){ctx.Response.StatusCode=401;return;}
+            if(!tickets.TryRemove(ctx.Request.Query["ticket"].ToString(),out var ticket)||ticket.Expires<=clock.GetUtcNow()){ctx.Response.StatusCode=401;return;}
             await Run(ctx,db,ticket.User,ticket.Session);
         });
     }

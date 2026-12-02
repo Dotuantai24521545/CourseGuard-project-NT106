@@ -10,7 +10,7 @@ Phạm vi: chat khóa học, tệp/ảnh trong chat, signaling lớp học WebRT
 | Tệp/ảnh chat | Lưu trong cột `messages.file_content` (bytea) qua server | Không cần bucket Supabase Storage, không có URL công khai. Mọi lượt tải đều qua API có kiểm tra quyền khóa học. |
 | Signaling lớp học | WebSocket `/classroom-relay?ticket=` trên chính CourseGuard.Server | Vé một lần, hạn 30 giây, do WinForms xin bằng phiên đăng nhập. |
 | Media (camera/mic/màn hình) | WebRTC P2P giữa các client | Server không chuyển media. Khác mạng cần STUN, NAT chặt cần TURN. |
-| STUN/TURN | Server đọc `WEBRTC_*` trong `.env`, client lấy qua `GET /api/classroom/ice-servers` | Không cần sửa cấu hình từng máy client khi thêm TURN. |
+| STUN/TURN | Server đọc `WEBRTC_*` trong `.env`, client lấy qua `GET /api/classroom/{id}/ice-servers` (kiểm tra quyền phiên lớp, `Cache-Control: no-store`) | Không cần sửa cấu hình từng máy client khi thêm TURN. TURN chỉ cấp credential có hạn từ `WEBRTC_TURN_SECRET`. |
 | `CourseGuardRelayApi` | Không dùng trong chế độ API | Giữ để đối chiếu chế độ cũ (`RELAY_WS_URL`). Không cần host, không phát sinh phí. |
 
 Không có thay đổi schema hoặc migration mới trong phần này. Không dùng Supabase Auth; danh tính lấy từ bảng `users` qua cookie phiên của server.
@@ -47,11 +47,13 @@ Thêm TURN cho lớp khác mạng (trong `CourseGuard/CourseGuard.Server/.env`):
 ```env
 WEBRTC_STUN_URLS=stun:stun.l.google.com:19302
 WEBRTC_TURN_URLS=turn:turn.example.edu:3478?transport=udp,turns:turn.example.edu:5349
-WEBRTC_TURN_USERNAME=...
-WEBRTC_TURN_CREDENTIAL=...
+WEBRTC_TURN_SECRET=...
+WEBRTC_TURN_TTL_SECONDS=14400
 ```
 
-TURN thiếu username/credential bị bỏ qua để không làm hỏng `RTCPeerConnection`. Nhóm chưa có TURN; nếu cần, tự host coturn trên máy có IP công khai hoặc dùng gói miễn phí có giới hạn. Không tự đăng ký dịch vụ trả phí. Thông tin TURN được gửi tới client đã đăng nhập (trình duyệt cần nó để kết nối), vì vậy dùng tài khoản TURN riêng cho demo.
+TURN dùng chế độ `use-auth-secret` của coturn (`static-auth-secret` trong `turnserver.conf` trùng `WEBRTC_TURN_SECRET`). `GET /api/classroom/{id}/ice-servers` chỉ trả cấu hình cho giáo viên của khóa hoặc học viên đã duyệt khi lớp đang mở; người khác nhận `403`. Credential cấp cho từng người và từng phiên lớp: `username = "<unix_expiry>:u<userId>-s<sessionId>"`, `credential = Base64(HMAC-SHA1(secret, username))`; coturn từ chối khi đã quá hạn. Không còn cặp username/password TURN cố định; thiếu `WEBRTC_TURN_SECRET` thì server chỉ trả STUN.
+
+TTL mặc định 14400 giây (4 giờ), giới hạn 600–86400 giây. Trang lớp học chỉ lấy cấu hình ICE một lần khi vào lớp, nên TTL phải dài hơn một buổi học (kết nối signaling tối đa 2 giờ rồi tự nối lại). Nhóm chưa có TURN; nếu cần, tự host coturn trên máy có IP công khai. Không tự đăng ký dịch vụ trả phí.
 
 Máy chủ cho client ở máy khác: cần HTTPS/WSS (client từ chối `http://` ngoài localhost), mở cổng HTTPS của server trên firewall. Với TURN: mở `3478/udp`, `3478/tcp`, `5349/tcp` và dải relay UDP của coturn. Media P2P không đi qua cổng server.
 
@@ -65,7 +67,7 @@ Tự động (không cần database):
 dotnet run --project tests/CourseGuard.ServerSecurityTests
 ```
 
-Bao gồm kiểm tra tệp/ảnh chat (loại, kích thước, tên tệp, tệp thực thi đổi đuôi), danh sách kết nối lớp học (thay kết nối cũ, không gửi trùng, báo rời phòng đúng lúc, giới hạn phòng, đồng thời), quyền tín hiệu của học viên và cấu hình ICE.
+Bao gồm kiểm tra tệp/ảnh chat (loại, kích thước, tên tệp, tệp thực thi đổi đuôi), danh sách kết nối lớp học (thay kết nối cũ, không gửi trùng, báo rời phòng đúng lúc, giới hạn phòng, đồng bộ đóng lớp với kết nối đang vào cả đơn luồng lẫn đa luồng), quyền tín hiệu của học viên, kiểm tra quyền theo phiên lớp trước khi cấp ICE/TURN và cấu hình TURN có hạn (HMAC-SHA1, TTL).
 
 Thủ công trên hai máy — chạy cùng một máy không chứng minh NAT/TURN. Ghi kết quả, máy/mạng và log (đã che dữ liệu nhạy cảm) vào PR:
 

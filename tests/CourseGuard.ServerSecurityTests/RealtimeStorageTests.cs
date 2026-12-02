@@ -163,6 +163,13 @@ static class RealtimeStorageTests
         public volatile bool Closed;
     }
 
+    sealed class FixedClock(DateTimeOffset start) : TimeProvider
+    {
+        private DateTimeOffset now = start;
+        public override DateTimeOffset GetUtcNow() => now;
+        public void Advance(TimeSpan delta) => now += delta;
+    }
+
     static void SignalRules(Action<bool, string> check)
     {
         check(ClassroomSignalRules.IsTeacherOnly("teacher-kick") && ClassroomSignalRules.IsTeacherOnly("teacher-mute"), "classroom: teacher controls are teacher-only");
@@ -173,11 +180,69 @@ static class RealtimeStorageTests
 
     static void IceServers(Action<bool, string> check)
     {
-        var defaults = IceServerConfig.Build(null, null, null, null);
-        check(defaults.Count == 1 && defaults[0].Urls == IceServerConfig.DefaultStun, "ice: default STUN when nothing configured");
-        var turn = IceServerConfig.Build("stun:a:3478, stun:b:3478", "turn:t:3478?transport=udp,turns:t:5349", "user", "secret");
-        check(turn.Count == 4 && turn.Count(s => s.Username == "user" && s.Credential == "secret") == 2, "ice: STUN list plus TURN with credentials");
-        check(IceServerConfig.Build("", "turn:t:3478", "user", "").All(s => !s.Urls.StartsWith("turn")), "ice: TURN without credential is skipped");
-        check(IceServerConfig.Build("http://evil", "https://evil", "u", "p").Count == 0, "ice: non STUN/TURN URLs ignored");
+        var start = new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero);
+        var defaults = IceServerConfig.Build(null, null, null, 0, 15, 42, start);
+        check(defaults.Servers.Count == 1 && defaults.Servers[0].Urls == IceServerConfig.DefaultStun && defaults.TurnExpiresAt is null,
+            "ice: default STUN when nothing configured");
+        check(IceServerConfig.Build("http://evil", "https://evil", "secret", 900, 15, 42, start).Servers.Count == 0,
+            "ice: non STUN/TURN URLs ignored");
+        var noSecret = IceServerConfig.Build("stun:a:3478", "turn:t:3478", null, 900, 15, 42, start);
+        check(noSecret.Servers.All(s => !s.Urls.StartsWith("turn")) && noSecret.TurnExpiresAt is null,
+            "ice: TURN is never handed out without a secret (no fixed credential)");
+        check(IceServerConfig.Build("stun:a:3478", "turn:t:3478", "secret", 900, 0, 42, start).Servers.All(s => !s.Urls.StartsWith("turn")),
+            "ice: TURN credential is never issued without a user and session");
+
+        // Time-limited coturn HMAC-SHA1 credentials and TTL clamping.
+        check(IceServerConfig.ParseTurnTtlSeconds(null) == IceServerConfig.DefaultTurnTtlSeconds
+            && IceServerConfig.ParseTurnTtlSeconds("0") == IceServerConfig.DefaultTurnTtlSeconds
+            && IceServerConfig.ParseTurnTtlSeconds("abc") == IceServerConfig.DefaultTurnTtlSeconds,
+            "ice: invalid or missing TURN TTL falls back to default");
+        check(IceServerConfig.DefaultTurnTtlSeconds >= 2 * 60 * 60,
+            "ice: default TURN TTL outlives a 2-hour class because the page fetches ICE servers once");
+        check(IceServerConfig.ParseTurnTtlSeconds("10") == IceServerConfig.MinTurnTtlSeconds, "ice: TURN TTL below minimum is clamped");
+        check(IceServerConfig.ParseTurnTtlSeconds("999999") == IceServerConfig.MaxTurnTtlSeconds, "ice: TURN TTL above maximum is clamped");
+
+        var built = IceServerConfig.Build("stun:a:3478", "turn:t:3478?transport=udp,turns:t:5349", "shared-coturn-secret", 900, 15, 42, start);
+        var turnEntries = built.Servers.Where(s => s.Urls.StartsWith("turn", StringComparison.OrdinalIgnoreCase)).ToList();
+        var expectedExpiry = start.AddSeconds(900);
+        string expectedUsername = $"{expectedExpiry.ToUnixTimeSeconds()}:u15-s42";
+        string expectedCredential = Convert.ToBase64String(System.Security.Cryptography.HMACSHA1.HashData(
+            System.Text.Encoding.UTF8.GetBytes("shared-coturn-secret"), System.Text.Encoding.UTF8.GetBytes(expectedUsername)));
+        check(built.TurnExpiresAt == expectedExpiry && turnEntries.Count == 2,
+            "ice: time-limited TURN emits expiry for configured TURN URLs");
+        check(turnEntries.All(t => t.Username == expectedUsername && t.Credential == expectedCredential),
+            "ice: TURN uses coturn timestamp username and HMAC-SHA1(secret, username) credential");
+        check(IceServerConfig.TryGetCredentialExpiry(expectedUsername, out var parsedExpiry) && parsedExpiry == expectedExpiry,
+            "ice: TURN username encodes the Unix expiry timestamp");
+        var otherSession = IceServerConfig.Build("", "turn:t:3478", "shared-coturn-secret", 900, 15, 43, start);
+        check(otherSession.Servers.Single(s => s.Urls.StartsWith("turn")).Credential != expectedCredential,
+            "ice: credentials are bound to the session they were issued for");
+
+        // Session-level authorization gate before issuing ICE/TURN credentials.
+        var clock = new FixedClock(start);
+        int buildCalls = 0;
+        IceServerConfig.BuiltIceServers BuildTimed(int u, int s, DateTimeOffset now)
+        {
+            buildCalls++;
+            return IceServerConfig.Build("stun:a:3478", "turn:t:3478", "shared-coturn-secret", 3600, u, s, now);
+        }
+
+        var invalidSession = IceServerConfig.IssueForSessionAsync(
+            15, 0, (_, _, _) => Task.FromResult<string?>("student"), BuildTimed, clock).GetAwaiter().GetResult();
+        check(!invalidSession.Allowed && invalidSession.Servers.Count == 0 && buildCalls == 0,
+            "ice auth: invalid session id is denied before generating TURN credentials");
+
+        var forbidden = IceServerConfig.IssueForSessionAsync(
+            99, 42, (_, _, _) => Task.FromResult<string?>(null), BuildTimed, clock).GetAwaiter().GetResult();
+        check(!forbidden.Allowed && forbidden.Servers.Count == 0 && forbidden.TurnExpiresAt is null && buildCalls == 0,
+            "ice auth: user outside the class or student of a closed class receives no TURN credentials");
+
+        var allowedStudent = IceServerConfig.IssueForSessionAsync(
+            15, 42, (u, s, _) => Task.FromResult<string?>(u == 15 && s == 42 ? "student" : null), BuildTimed, clock).GetAwaiter().GetResult();
+        check(allowedStudent.Allowed && allowedStudent.TurnExpiresAt == start.AddSeconds(3600)
+            && allowedStudent.Servers.Any(s => s.Username == $"{start.AddSeconds(3600).ToUnixTimeSeconds()}:u15-s42")
+            && buildCalls == 1,
+            "ice auth: authorized participant receives session-bound time-limited TURN credentials");
     }
+
 }

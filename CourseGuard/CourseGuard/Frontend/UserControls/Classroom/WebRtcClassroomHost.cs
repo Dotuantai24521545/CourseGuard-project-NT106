@@ -332,18 +332,21 @@ namespace CourseGuard.Frontend.UserControls.Classroom
         }
 
         /// <summary>
-        /// In API mode the server owns STUN/TURN settings (GET api/classroom/ice-servers), so TURN can be
-        /// added for cross-network classes without editing every client. Falls back to the local env.
+        /// In API mode the server owns STUN/TURN settings (GET api/classroom/{sessionId}/ice-servers),
+        /// checking session access and issuing time-limited TURN credentials when configured.
+        /// Falls back to the local env when unavailable.
         /// </summary>
-        private static async Task<object[]?> LoadServerIceServersAsync()
+        private async Task<object[]?> LoadServerIceServersAsync()
         {
-            if (!CourseGuard.Backend.Services.ServerApiClient.Enabled)
+            if (!CourseGuard.Backend.Services.ServerApiClient.Enabled || _options.SessionId <= 0)
                 return null;
 
             try
             {
                 using var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(10));
-                var servers = await CourseGuard.Backend.Services.ServerApiClient.GetAsync<JsonElement>("api/classroom/ice-servers", timeout.Token);
+                var servers = await CourseGuard.Backend.Services.ServerApiClient.GetAsync<JsonElement>(
+                    $"api/classroom/{_options.SessionId}/ice-servers",
+                    timeout.Token);
                 if (servers.ValueKind != JsonValueKind.Array || servers.GetArrayLength() == 0)
                     return null;
                 return servers.EnumerateArray().Select(server => (object)server.Clone()).ToArray();
