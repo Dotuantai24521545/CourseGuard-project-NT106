@@ -22,7 +22,7 @@ Environment.SetEnvironmentVariable("SMTP_PASS", "");
 var requests = new List<string>();
 var worker = Task.Run(async () =>
 {
-    for (int i = 0; i < 12; i++)
+    for (int i = 0; i < 14; i++)
     {
         var ctx = await listener.GetContextAsync();
         using var reader = new StreamReader(ctx.Request.InputStream);
@@ -33,7 +33,21 @@ var worker = Task.Run(async () =>
         switch (ctx.Request.Url.AbsolutePath)
         {
             case "/api/auth/login":
-                output = "{\"challengeId\":\"test-challenge\"}"; break;
+                if (body.Contains("smtp-fail", StringComparison.Ordinal))
+                {
+                    ctx.Response.StatusCode = 503;
+                    output = "{\"detail\":\"Dịch vụ gửi OTP chưa sẵn sàng. Vui lòng thử lại.\"}";
+                }
+                else
+                {
+                    output = "{\"challengeId\":\"test-challenge\"}";
+                }
+                break;
+            case "/api/admin/users":
+                if (!ctx.Request.Url.Query.Contains("status=ACTIVE") || !ctx.Request.Url.Query.Contains("role=STUDENT"))
+                    throw new Exception("Admin user search query parameters missing");
+                output = "[{\"id\":1,\"username\":\"alice_sv\",\"fullName\":\"Nguyen Van Alice\",\"email\":\"alice@example.com\",\"role\":\"STUDENT\",\"status\":\"ACTIVE\"},{\"id\":2,\"username\":\"bob_sv\",\"fullName\":\"Tran Van Bob\",\"email\":\"bob@example.com\",\"role\":\"STUDENT\",\"status\":\"ACTIVE\"}]";
+                break;
             case "/api/auth/verify":
                 if (!body.Contains("test-challenge")) throw new Exception("Challenge not bound to verify");
                 ctx.Response.SetCookie(new Cookie("CourseGuard.Session", "test-session", "/"));
@@ -99,7 +113,18 @@ new CourseController(db).RequestEnrollment(7,999);
 Console.WriteLine("PASS enrollment adapter excludes student identity");
 if(await new AiQuestionGeneratorService().AskVirtualTutorAsync("Course","Lecture","Question")!="Tutor reply")throw new Exception("AI adapter failed");
 Console.WriteLine("PASS AI uses server without client API key");
+var smtpFailLogin = await auth.LoginAsync("smtp-fail", "test-password", "test-device");
+if (smtpFailLogin.User != null || smtpFailLogin.Succeeded || auth.LastErrorMessage != "Lỗi gửi mail OTP")
+    throw new Exception($"SMTP 503 retry error not mapped properly: {auth.LastErrorMessage}");
+Console.WriteLine("PASS SMTP 503 maps to Retry/Cancel OTP error message");
+
+var userCtrl = new UserController(db);
+var filteredUsers = await userCtrl.SearchUsersAsync("alice", "Nguyen", "alice@example.com", "ACTIVE", "STUDENT");
+if (filteredUsers.Count != 1 || filteredUsers[0].Username != "alice_sv")
+    throw new Exception("Admin user search filtering failed on API flow");
+Console.WriteLine("PASS admin user search filters username, fullName, and email asynchronously");
+
 await ServerApiClient.LogoutAsync();
 await worker.WaitAsync(TimeSpan.FromSeconds(10));
-if (ServerApiClient.CurrentUser != null || requests.Count != 12) throw new Exception("Session not cleared");
+if (ServerApiClient.CurrentUser != null || requests.Count != 14) throw new Exception("Session not cleared");
 Console.WriteLine("PASS logout calls server and clears local identity");

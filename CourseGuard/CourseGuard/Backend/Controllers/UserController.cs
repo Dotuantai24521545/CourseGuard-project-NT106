@@ -5,6 +5,7 @@ using CourseGuard.Backend.Models;
 using CourseGuard.Backend.Security;
 using CourseGuard.Backend.Services;
 using Npgsql;
+using System.Linq;
 namespace CourseGuard.Backend.Controllers
 {
     public class UserController
@@ -18,15 +19,58 @@ namespace CourseGuard.Backend.Controllers
         }
 
         // Placeholder methods to replace the former IUserService
-        public List<UserModel> SearchUsers(string status, string role)
+        public List<UserModel> SearchUsers(string username, string fullName, string email, string status, string role)
         {
-            if (ServerApiClient.Enabled) return ServerApiClient.GetAsync<List<UserModel>>($"api/admin/users?status={Uri.EscapeDataString(status)}&role={Uri.EscapeDataString(role)}").GetAwaiter().GetResult();
-            if (!UserSessionContext.IsAdmin())
+            return SearchUsersAsync(username, fullName, email, status, role).GetAwaiter().GetResult();
+        }
+
+        public async Task<List<UserModel>> SearchUsersAsync(
+            string username,
+            string fullName,
+            string email,
+            string status,
+            string role,
+            CancellationToken cancellationToken = default)
+        {
+            List<UserModel> users;
+            if (ServerApiClient.Enabled)
             {
-                LastErrorMessage = "Bạn không có quyền truy cập danh sách người dùng.";
-                return new List<UserModel>();
+                string safeStatus = string.IsNullOrWhiteSpace(status) ? "ALL" : status;
+                string safeRole = string.IsNullOrWhiteSpace(role) ? "ALL" : role;
+                users = await ServerApiClient.GetAsync<List<UserModel>>(
+                    $"api/admin/users?status={Uri.EscapeDataString(safeStatus)}&role={Uri.EscapeDataString(safeRole)}",
+                    cancellationToken) ?? new List<UserModel>();
             }
-            return _dbContext.SearchUsers(status, role);
+            else
+            {
+                if (!UserSessionContext.IsAdmin())
+                {
+                    LastErrorMessage = "Bạn không có quyền truy cập danh sách người dùng.";
+                    return new List<UserModel>();
+                }
+
+                users = await Task.Run(() => _dbContext.SearchUsers(status, role), cancellationToken);
+            }
+
+            if (!string.IsNullOrWhiteSpace(username))
+            {
+                string searchUsername = username.ToLower();
+                users = users.Where(u => u.Username != null && u.Username.ToLower().Contains(searchUsername)).ToList();
+            }
+
+            if (!string.IsNullOrWhiteSpace(fullName))
+            {
+                string searchFullName = fullName.ToLower();
+                users = users.Where(u => u.FullName != null && u.FullName.ToLower().Contains(searchFullName)).ToList();
+            }
+
+            if (!string.IsNullOrWhiteSpace(email))
+            {
+                string searchEmail = email.ToLower();
+                users = users.Where(u => u.Email != null && u.Email.ToLower().Contains(searchEmail)).ToList();
+            }
+
+            return users;
         }
 
         public List<UserModel> GetByRole(string role)
@@ -153,11 +197,18 @@ namespace CourseGuard.Backend.Controllers
 
         public bool ApproveUserRequest(int userId, string action)
         {
+            return ApproveUserRequestAsync(userId, action).GetAwaiter().GetResult();
+        }
+
+        public async Task<bool> ApproveUserRequestAsync(int userId, string action, CancellationToken cancellationToken = default)
+        {
             if (ServerApiClient.Enabled)
             {
-                if (action == "RESET") return ServerApiClient.PostAsync<bool>($"api/admin/users/{userId}/reset-request", new { }).GetAwaiter().GetResult();
-                return ServerApiClient.PostAsync<bool>($"api/admin/users/{userId}/status", new { action }).GetAwaiter().GetResult();
+                if (action == "RESET")
+                    return await ServerApiClient.PostAsync<bool>($"api/admin/users/{userId}/reset-request", new { }, cancellationToken);
+                return await ServerApiClient.PostAsync<bool>($"api/admin/users/{userId}/status", new { action }, cancellationToken);
             }
+
             LastErrorMessage = string.Empty;
             if (!UserSessionContext.IsAdmin())
             {
@@ -165,7 +216,6 @@ namespace CourseGuard.Backend.Controllers
                 return false;
             }
 
-            // Simplified approval logic
             if (action == "APPROVE")
             {
                 return ApproveRegistration(userId);
@@ -189,15 +239,23 @@ namespace CourseGuard.Backend.Controllers
                     "Vui long dang nhap va doi mat khau ngay sau khi vao he thong.\n\n" +
                     "CourseGuard Admin";
 
+                var emailResult = await EmailQueueService.QueueEmail(
+                    user.Email,
+                    "CourseGuard - Cap lai mat khau",
+                    emailBody);
+
+                if (!emailResult.Success)
+                {
+                    LastErrorMessage = string.IsNullOrWhiteSpace(emailResult.ErrorMessage)
+                        ? "Không gửi được email cấp lại mật khẩu."
+                        : emailResult.ErrorMessage;
+                    return false;
+                }
+
                 string passwordHash = PasswordHasher.HashPassword(temporaryPassword);
                 _dbContext.UpdateUserPassword(userId, passwordHash, tempPasswordExpiresAt);
                 _dbContext.UpdateUserStatus(userId, "ACTIVE");
                 _dbContext.LogUserActivity(userId, "FORGOT_PASSWORD_APPROVED", $"Admin da gui mat khau tam thoi cho: {user.Username}", string.Empty);
-
-                EmailQueueService.QueueEmail(
-                    user.Email,
-                    "CourseGuard - Cap lai mat khau",
-                    emailBody);
 
                 return true;
             }
