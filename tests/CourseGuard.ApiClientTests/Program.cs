@@ -128,7 +128,3 @@ await ServerApiClient.LogoutAsync();
 await worker.WaitAsync(TimeSpan.FromSeconds(10));
 if (ServerApiClient.CurrentUser != null || requests.Count != 14) throw new Exception("Session not cleared");
 Console.WriteLine("PASS logout calls server and clears local identity");
-await ServerApiClient.LogoutAsync();
-await worker.WaitAsync(TimeSpan.FromSeconds(10));
-if (ServerApiClient.CurrentUser != null || requests.Count != 14) throw new Exception("Session not cleared");
-Console.WriteLine("PASS logout calls server and clears local identity");
