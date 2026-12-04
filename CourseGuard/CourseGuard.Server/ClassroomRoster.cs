@@ -45,7 +45,7 @@ internal sealed class ClassroomRoster<TPeer> where TPeer : class
                     return new(false, Array.Empty<TPeer>(), ClassroomAddFailure.RoomClosed);
             }
             var replaced = entries.Values.Where(e => e.Session == session && e.User == user && e.Channel == channel).ToList();
-            int others = entries.Values.Count(e => e.Session == session && e.User != user);
+            int others = entries.Values.Count(e => e.Session == session) - replaced.Count;
             if (others >= maxConnectionsPerSession) return new(false, Array.Empty<TPeer>(), ClassroomAddFailure.RoomFull);
             foreach (var entry in replaced) entries.Remove(entry.Key);
             entries[key] = new(key, user, session, channel, peer);

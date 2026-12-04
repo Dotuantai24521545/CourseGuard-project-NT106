@@ -74,6 +74,7 @@ static class RealtimeStorageTests
         full.Add(Guid.NewGuid(), 2, 5, "s", 2);
         check(!full.Add(Guid.NewGuid(), 3, 5, "x", 2).Accepted, "classroom: room limit enforced");
         check(full.Add(Guid.NewGuid(), 2, 5, "s-again", 2).Accepted, "classroom: a member can reconnect into a full room");
+        check(!full.Add(Guid.NewGuid(), 2, 5, "native", 2, channel: "native").Accepted, "classroom: a second channel cannot exceed the connection limit");
 
         check(roster.InSession(10, exceptUser: u => u == 1).Count == 0 && roster.InSession(10).SequenceEqual(new[] { "teacher" }),
             "classroom: closing the room selects everyone except the teacher");
