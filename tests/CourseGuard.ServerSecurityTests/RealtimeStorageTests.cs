@@ -82,6 +82,20 @@ static class RealtimeStorageTests
         Parallel.For(0, 200, i => concurrent.Add(Guid.NewGuid(), 7, 1, "s" + i, 32));
         check(concurrent.InSession(1).Count == 1, "classroom: concurrent reconnects keep exactly one connection per user");
 
+        // One classroom window opens a WebRTC page socket and a native form socket for the same user.
+        var window = new ClassroomRoster<string>();
+        var webrtc = Guid.NewGuid();
+        var native = Guid.NewGuid();
+        var firstWebRtc = window.Add(webrtc, 5, 3, "webrtc", 32, channel: "webrtc");
+        var firstNative = window.Add(native, 5, 3, "native", 32, channel: "native");
+        check(firstWebRtc.Accepted && firstNative.Accepted && firstNative.Replaced.Count == 0,
+            "classroom: native form socket does not replace the WebRTC page socket of the same window");
+        var nativeReconnect = window.Add(Guid.NewGuid(), 5, 3, "native-2", 32, channel: "native");
+        check(nativeReconnect.Replaced.SequenceEqual(new[] { "native" }) && window.InSession(3).OrderBy(p => p).SequenceEqual(new[] { "native-2", "webrtc" }),
+            "classroom: native reconnect replaces only the old native socket");
+        check(window.Remove(webrtc), "classroom: WebRTC page closing is a leave even while the native socket stays");
+        check(window.CloseSession(3).SequenceEqual(new[] { "native-2" }), "classroom: room close returns sockets of every channel");
+
         CloseSynchronization(check);
     }
 

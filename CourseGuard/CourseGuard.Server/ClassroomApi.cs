@@ -13,6 +13,10 @@ internal sealed class ClassroomApi(TimeProvider? clock = null)
     internal const int CloseReplaced = 4000;
     internal const int CloseRoomClosed = 4001;
     private const int MaxConnectionsPerSession = 32;
+    // One classroom window opens two sockets: the WebRTC page (/classroom-relay) and the native form
+    // (/api/classroom/stream). They are separate roster channels so they do not replace each other.
+    internal const string WebRtcChannel = "webrtc";
+    internal const string NativeChannel = "native";
     private readonly TimeProvider clock = clock ?? TimeProvider.System;
     private sealed record Ticket(int User,int Session,DateTimeOffset Expires);
     private sealed class Peer(int user,Channel<byte[]> queue,WebSocket socket,CancellationTokenSource lifetime)
@@ -73,11 +77,11 @@ internal sealed class ClassroomApi(TimeProvider? clock = null)
             return Results.Ok(new {ticket=key});
         });
         api.MapGet("/classroom/stream",async(HttpContext ctx,CourseGuardDbContext db)=>
-            await Run(ctx,db,int.Parse(ctx.User.FindFirstValue(ClaimTypes.NameIdentifier)!),int.TryParse(ctx.Request.Query["classId"],out var id)?id:0));
+            await Run(ctx,db,int.Parse(ctx.User.FindFirstValue(ClaimTypes.NameIdentifier)!),int.TryParse(ctx.Request.Query["classId"],out var id)?id:0,NativeChannel));
         app.MapGet("/classroom-relay",async(HttpContext ctx,CourseGuardDbContext db)=>
         {
             if(!tickets.TryRemove(ctx.Request.Query["ticket"].ToString(),out var ticket)||ticket.Expires<=clock.GetUtcNow()){ctx.Response.StatusCode=401;return;}
-            await Run(ctx,db,ticket.User,ticket.Session);
+            await Run(ctx,db,ticket.User,ticket.Session,WebRtcChannel);
         });
     }
     internal record Opened(bool IsOpened);
@@ -97,7 +101,7 @@ internal sealed class ClassroomApi(TimeProvider? clock = null)
         q.Parameters.AddWithValue("user",user);q.Parameters.AddWithValue("session",session);
         return await q.ExecuteScalarAsync(ct) as string;
     }
-    private async Task Run(HttpContext ctx,CourseGuardDbContext db,int user,int session)
+    private async Task Run(HttpContext ctx,CourseGuardDbContext db,int user,int session,string channel)
     {
         if(!ctx.WebSockets.IsWebSocketRequest){ctx.Response.StatusCode=400;return;}
         long closeVersion=roster.GetCloseVersion(session);
@@ -110,7 +114,7 @@ internal sealed class ClassroomApi(TimeProvider? clock = null)
         var queue=Channel.CreateBounded<byte[]>(128);var key=Guid.NewGuid();
         var self=new Peer(user,queue,socket,lifetime);
         long? expectedCloseVersion=role=="teacher"?null:closeVersion;
-        var added=roster.Add(key,user,session,self,MaxConnectionsPerSession,expectedCloseVersion);
+        var added=roster.Add(key,user,session,self,MaxConnectionsPerSession,expectedCloseVersion,channel);
         if(!added.Accepted)
         {
             using var closeTimeout=new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -169,7 +173,8 @@ internal sealed class ClassroomApi(TimeProvider? clock = null)
             bool leftRoom=roster.Remove(key);
             queue.Writer.TryComplete();
             // Crashes and network drops never send participant-leave; announce it so peers drop the stale tile.
-            if(leftRoom&&!self.SentLeave)
+            // Only the WebRTC socket owns the tile: the native form's socket ending must not remove it.
+            if(leftRoom&&channel==WebRtcChannel&&!self.SentLeave)
             {
                 var leave=new JsonObject{["id"]=Guid.NewGuid().ToString("N"),["signal_type"]="participant-leave",["receiver_id"]=null,
                     ["payload"]=new JsonObject{["n"]=account.FullName,["reason"]="disconnected"},["created_at"]=DateTimeOffset.UtcNow.ToString("O")};

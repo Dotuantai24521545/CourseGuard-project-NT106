@@ -6,14 +6,16 @@ internal enum ClassroomAddFailure
 }
 
 /// <summary>
-/// Thread-safe list of signaling connections per classroom session. One connection per user per
-/// session: a reconnect replaces the previous socket instead of doubling every forwarded signal.
+/// Thread-safe list of signaling connections per classroom session. One connection per user, session
+/// and channel: a reconnect replaces the previous socket instead of doubling every forwarded signal.
+/// A channel is one kind of client socket (the WebRTC page and the native classroom form each open
+/// their own), so the two sockets of one classroom window never replace each other.
 /// Also tracks a per-session close version under the same lock so in-flight student joins cannot
 /// slip past a concurrent room close. Free of ASP.NET types so the rules can be unit tested.
 /// </summary>
 internal sealed class ClassroomRoster<TPeer> where TPeer : class
 {
-    private sealed record Entry(Guid Key, int User, int Session, TPeer Peer);
+    private sealed record Entry(Guid Key, int User, int Session, string Channel, TPeer Peer);
     private readonly object sync = new();
     private readonly Dictionary<Guid, Entry> entries = new();
     private readonly Dictionary<int, long> closeVersions = new();
@@ -28,10 +30,11 @@ internal sealed class ClassroomRoster<TPeer> where TPeer : class
             return closeVersions.TryGetValue(session, out var version) ? version : 0;
     }
 
-    /// <summary>Adds a connection. Older connections of the same user in the same session are
-    /// removed and returned so the caller can close them. Rejected when the session was closed
-    /// after <paramref name="expectedCloseVersion"/> was captured, or when the room is full.</summary>
-    public AddResult Add(Guid key, int user, int session, TPeer peer, int maxConnectionsPerSession, long? expectedCloseVersion = null)
+    /// <summary>Adds a connection. Older connections of the same user in the same session and
+    /// <paramref name="channel"/> are removed and returned so the caller can close them. Rejected when
+    /// the session was closed after <paramref name="expectedCloseVersion"/> was captured, or when the
+    /// room is full.</summary>
+    public AddResult Add(Guid key, int user, int session, TPeer peer, int maxConnectionsPerSession, long? expectedCloseVersion = null, string channel = "")
     {
         lock (sync)
         {
@@ -41,11 +44,11 @@ internal sealed class ClassroomRoster<TPeer> where TPeer : class
                 if (currentVersion != expectedCloseVersion.Value)
                     return new(false, Array.Empty<TPeer>(), ClassroomAddFailure.RoomClosed);
             }
-            var replaced = entries.Values.Where(e => e.Session == session && e.User == user).ToList();
+            var replaced = entries.Values.Where(e => e.Session == session && e.User == user && e.Channel == channel).ToList();
             int others = entries.Values.Count(e => e.Session == session && e.User != user);
             if (others >= maxConnectionsPerSession) return new(false, Array.Empty<TPeer>(), ClassroomAddFailure.RoomFull);
             foreach (var entry in replaced) entries.Remove(entry.Key);
-            entries[key] = new(key, user, session, peer);
+            entries[key] = new(key, user, session, channel, peer);
             return new(true, replaced.Select(e => e.Peer).ToList(), ClassroomAddFailure.None);
         }
     }
@@ -69,13 +72,14 @@ internal sealed class ClassroomRoster<TPeer> where TPeer : class
     }
 
     /// <summary>Removes a connection. Returns true only when this key was still registered and the
-    /// user has no other connection left in the session, i.e. the user really left the room.</summary>
+    /// user has no other connection left in the session on the same channel, i.e. the user really
+    /// left that part of the room (for the WebRTC channel: their video tile should go).</summary>
     public bool Remove(Guid key)
     {
         lock (sync)
         {
             if (!entries.Remove(key, out var removed)) return false;
-            return !entries.Values.Any(e => e.Session == removed.Session && e.User == removed.User);
+            return !entries.Values.Any(e => e.Session == removed.Session && e.User == removed.User && e.Channel == removed.Channel);
         }
     }
 

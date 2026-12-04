@@ -31,7 +31,7 @@ Kestrel giới hạn body 8 MB, đủ cho tệp 5 MB mã hóa base64 trong JSON.
 
 ## Lớp học: hành vi kết nối
 
-- Mỗi người dùng chỉ có một kết nối signaling trong một lớp. Kết nối mới (reconnect hoặc mở cửa sổ thứ hai) thay kết nối cũ; kết nối cũ nhận mã đóng `4000` và không tự kết nối lại, tránh tín hiệu bị chuyển hai lần.
+- Một cửa sổ lớp học mở hai kết nối: trang WebRTC (`/classroom-relay`) và form lớp học native (`/api/classroom/stream`). Server tách chúng thành hai kênh. Trong mỗi kênh, mỗi người dùng chỉ có một kết nối: kết nối mới (reconnect hoặc mở cửa sổ thứ hai) thay kết nối cũ cùng kênh; kết nối cũ nhận mã đóng `4000` và không tự kết nối lại, tránh tín hiệu bị chuyển hai lần. Hai kênh của cùng một cửa sổ không thay nhau.
 - Khi một người mất kết nối mà không kịp gửi `participant-leave` (tắt app, rớt mạng), server tự báo `participant-leave` cho những người còn lại nên ô video cũ được gỡ.
 - Khi giáo viên đóng lớp (`UpdateSessionStatusAsync` hoặc `POST /api/classroom/{id}/status` với `isOpened=false`), server tăng phiên bản đóng lớp trong `ClassroomRoster`, đóng kết nối của học viên với mã `4001` và hủy các vé chưa dùng của học viên. Kết nối chụp phiên bản này trước khi kiểm tra quyền trong database và chỉ được đăng ký nếu phiên bản chưa đổi (cùng một khóa với thao tác đóng), nên học viên đang vào đúng lúc giáo viên đóng lớp cũng bị từ chối với mã `4001`, không bị bỏ sót. Máy giáo viên vẫn nhận `participant-leave` của từng học viên bị ngắt. Trang lớp học của học viên báo `room-closed`, dọn camera/mic và trạng thái `left`.
 - Client tự kết nối lại tối đa 8 lần (1, 2, 4, 8 rồi 10 giây/lần). Sau khi kết nối lại, client gửi lại `participant-join` để đối phương thương lượng lại nếu đã gỡ. Hết lượt thử thì báo lỗi “Mất kết nối máy chủ lớp học”.
