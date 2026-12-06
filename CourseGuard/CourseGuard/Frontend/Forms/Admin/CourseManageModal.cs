@@ -17,10 +17,10 @@ namespace CourseGuard.Frontend.Forms.Admin
         private readonly CourseController _courseService;
         private readonly UserController _userService;
         private readonly int _courseId;
-        
+
         private bool dragging = false;
         private Point startPoint = new Point(0, 0);
-        
+
         private List<UserModel> _allStudents = new List<UserModel>();
 
         private DarkDatePicker customDtpStartDate = null!;
@@ -32,23 +32,23 @@ namespace CourseGuard.Frontend.Forms.Admin
         private TimeSpan? _sessionEndTime;
         private string _meetingLink = string.Empty;
         private bool _generateSchedule = false;
-        
+
         public CourseManageModal(int courseId)
         {
             InitializeComponent();
             _courseId = courseId;
-            
+
             var dbContext = new CourseGuardDbContext("");
             _courseService = new CourseController(dbContext);
             _userService = new UserController(dbContext);
             this.AutoScroll = true;
             SetupUI();
-            
+
             if (_courseId <= 0)
             {
                 btnTabStudents.Visible = false;
             }
-            
+
             WireEvents();
         }
 
@@ -56,17 +56,17 @@ namespace CourseGuard.Frontend.Forms.Admin
         {
             // Move controls into layout first
             RefactorTabContent();
-            
+
             // Set tags so AppColors.ApplyTheme knows how to style them
             btnSave.Tag = "primary";
             btnDelete.Tag = "danger";
             btnApproveCourse.Tag = "primary";
             btnRejectCourse.Tag = "danger";
             btnConfigureSchedule.Tag = "secondary";
-            
+
             btnApproveStudent.Tag = "primary";
             btnRemoveStudent.Tag = "danger"; // Use danger instead of secondary for Xóa
-            
+
             // Tab buttons modernization
             btnTabInfo.FlatStyle = FlatStyle.Flat;
             btnTabInfo.FlatAppearance.BorderSize = 0;
@@ -74,14 +74,14 @@ namespace CourseGuard.Frontend.Forms.Admin
             btnTabStudents.FlatStyle = FlatStyle.Flat;
             btnTabStudents.FlatAppearance.BorderSize = 0;
             btnTabStudents.Cursor = Cursors.Hand;
-            
+
             // Now apply the theme recursively
             AppColors.ApplyTheme(this);
-            
+
             pnlTopBar.BackColor = AppColors.BgCard;
             pnlTopBar.Padding = new Padding(16, 0, 0, 0); // Remove right padding so X sits flush
             lblTitle.ForeColor = AppColors.TextPrimary;
-            
+
             // Modern Close Button — flush with right edge
             btnClose.Text = "\u2715";
             btnClose.Font = new Font("Segoe UI", 13, FontStyle.Regular);
@@ -95,35 +95,35 @@ namespace CourseGuard.Frontend.Forms.Admin
             btnClose.FlatAppearance.MouseDownBackColor = Color.FromArgb(180, 35, 51);
             btnClose.MouseEnter += (s, e) => btnClose.ForeColor = Color.White;
             btnClose.MouseLeave += (s, e) => btnClose.ForeColor = AppColors.TextSecondary;
-            
+
             // Tab bar: modern underline-indicator style
             pnlTabs.BackColor = AppColors.BgCard;
             pnlTabs.Height = 50; // Increased to prevent underline from being clipped
             pnlTabs.Padding = new Padding(12, 0, 12, 0);
-            
+
             StyleTabButton(btnTabInfo);
             StyleTabButton(btnTabStudents);
-            
+
             pnlInfoActions.Height = 64;
             pnlStudentActions.Height = 74;
-            
+
             RoundedButtonHelper.Apply(10, btnSave, btnDelete, btnApproveCourse, btnRejectCourse, btnConfigureSchedule, btnApproveStudent, btnRemoveStudent);
-            
+
             SwitchTab(true);
-            
+
             // Draggable
             pnlTopBar.MouseDown += (s, e) => { dragging = true; startPoint = new Point(e.X, e.Y); };
             pnlTopBar.MouseUp += (s, e) => { dragging = false; };
             pnlTopBar.MouseMove += (s, e) => { if (dragging) { Point p = PointToScreen(e.Location); Location = new Point(p.X - this.startPoint.X, p.Y - this.startPoint.Y); } };
-            
+
             btnClose.Click += (s, e) => this.Close();
-            
+
             // Force correct footer colors AFTER ApplyTheme
             pnlStudentActions.BackColor = AppColors.BgBase;
             pnlInfoActions.BackColor = AppColors.BgBase;
             LayoutStudentActionFooter();
         }
-        
+
         private void StyleTabButton(Button btn)
         {
             btn.Tag = btn.Text; // Save real text before clearing
@@ -141,26 +141,26 @@ namespace CourseGuard.Frontend.Forms.Admin
             btn.Padding = new Padding(0);
             btn.Paint += TabButton_Paint;
         }
-        
+
         private void TabButton_Paint(object? sender, PaintEventArgs e)
         {
             if (sender is not Button btn) return;
             bool isActive = (pnlInfoTab.Visible && btn == btnTabInfo) || (!pnlInfoTab.Visible && btn == btnTabStudents);
             string text = btn.Tag?.ToString() ?? btn.Text;
-            
+
             // Tab accent color: AccentBlue (blue in both modes, matches app accent)
             Color accentColor = AppColors.AccentBlue;
-            
+
             // Fill background first
             e.Graphics.Clear(pnlTabs.BackColor);
-            
+
             // Draw text
             Color fg = isActive ? accentColor : AppColors.TextSecondary;
             Font font = isActive ? new Font("Segoe UI", 10, FontStyle.Bold) : new Font("Segoe UI", 10, FontStyle.Regular);
             TextRenderer.DrawText(e.Graphics, text, font,
                 new Rectangle(0, 0, btn.Width, btn.Height - 4),
                 fg, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
-            
+
             // Draw 3px accent underline for active tab
             if (isActive)
             {
@@ -176,16 +176,17 @@ namespace CourseGuard.Frontend.Forms.Admin
             // Convert Description to multiline
             txtDescription.Multiline = true;
             txtDescription.ScrollBars = ScrollBars.None;
-            txtDescription.TextChanged += (s, e) => {
+            txtDescription.TextChanged += (s, e) =>
+            {
                 int visibleLines = txtDescription.Height / txtDescription.Font.Height;
                 int actualLines = txtDescription.GetLineFromCharIndex(txtDescription.Text.Length) + 1;
                 txtDescription.ScrollBars = actualLines > visibleLines ? ScrollBars.Vertical : ScrollBars.None;
             };
-            
+
             // Create custom dark date pickers
             customDtpStartDate = new DarkDatePicker();
             customDtpEndDate = new DarkDatePicker();
-            
+
             // Info Tab layout
             TableLayoutPanel tlpInfo = new TableLayoutPanel
             {
@@ -194,7 +195,7 @@ namespace CourseGuard.Frontend.Forms.Admin
                 RowCount = 6,
                 Padding = new Padding(10, 10, 10, 10)
             };
-            
+
             tlpInfo.RowStyles.Add(new RowStyle(SizeType.Absolute, 78F));  // Name
             tlpInfo.RowStyles.Add(new RowStyle(SizeType.Absolute, 135F)); // Description
             tlpInfo.RowStyles.Add(new RowStyle(SizeType.Absolute, 82F));  // Teacher
@@ -222,10 +223,10 @@ namespace CourseGuard.Frontend.Forms.Admin
             };
             tlpStudent.RowStyles.Add(new RowStyle(SizeType.Absolute, 82F)); // Trạng thái đăng ký
             tlpStudent.RowStyles.Add(new RowStyle(SizeType.Absolute, 82F)); // Học viên
-            
+
             tlpStudent.Controls.Add(CreateInputGroup("Trạng thái đăng ký", cboRegStatus), 0, 0);
             tlpStudent.Controls.Add(CreateInputGroup("Học viên", cboStudent), 0, 1);
-            
+
             pnlStudentTab.Controls.Add(tlpStudent);
             tlpStudent.BringToFront();
             pnlStudentActions.BringToFront();
@@ -268,29 +269,30 @@ namespace CourseGuard.Frontend.Forms.Admin
         private Panel CreateInputGroup(string labelText, Control inputControl, int inputHeight = 40)
         {
             var wrappedControl = WrapInput(inputControl, inputHeight);
-            
+
             var pnl = new Panel { Dock = DockStyle.Fill, Margin = new Padding(5, 0, 5, 10) }; // Better spacing
             pnl.Height = wrappedControl.Height + 25 + 10; // AutoSize behavior fallback
-            
+
             var lbl = new Label
             {
                 Text = labelText,
                 Dock = DockStyle.Top,
-                Height = 25, 
+                Height = 25,
                 ForeColor = AppColors.TextPrimary, // Better contrast
-                Font = AppFonts.Semibold(10) 
+                Font = AppFonts.Semibold(10)
             };
-            
+
             pnl.Controls.Add(wrappedControl);
             pnl.Controls.Add(lbl);
-            
+
             return pnl;
         }
 
         private Control WrapInput(Control ctrl, int targetHeight = 40)
         {
-            if (ctrl is ComboBox cbo) { 
-                cbo.FlatStyle = FlatStyle.Flat; 
+            if (ctrl is ComboBox cbo)
+            {
+                cbo.FlatStyle = FlatStyle.Flat;
                 cbo.DropDownStyle = ComboBoxStyle.DropDownList;
                 // Use the project's own styled ComboBox — no extra container needed
                 // StyleComboBox sets height, rounded region, custom popup etc.
@@ -298,40 +300,42 @@ namespace CourseGuard.Frontend.Forms.Admin
                 cbo.Dock = DockStyle.Fill;
                 return cbo; // Return ComboBox directly, no wrapper needed
             }
-            
-            if (ctrl is TextBox tbox) { 
-                tbox.BorderStyle = BorderStyle.None; 
-                tbox.AutoSize = false; 
+
+            if (ctrl is TextBox tbox)
+            {
+                tbox.BorderStyle = BorderStyle.None;
+                tbox.AutoSize = false;
             }
-            
+
             int prefHeight = ctrl.Height;
             if (ctrl is TextBox tb && !tb.Multiline) prefHeight = tb.PreferredHeight;
             if (ctrl is DarkDatePicker ddp) prefHeight = ddp.GetPreferredInnerHeight();
-            
+
             int vpad = 10;
             int finalHeight = prefHeight + (vpad * 2);
-            
-            if (ctrl is TextBox tbm && tbm.Multiline) {
+
+            if (ctrl is TextBox tbm && tbm.Multiline)
+            {
                 finalHeight = targetHeight > 40 ? targetHeight : 80;
                 vpad = 10;
             }
-            
+
             if (ctrl is TextBox tbx && !tbx.Multiline) tbx.Height = prefHeight;
-            
+
             var pnl = new RoundedPanel
             {
                 CornerRadius = 8,
                 Height = finalHeight,
                 FillColor = AppColors.BgInput,
-                Padding = new Padding(12, vpad, 15, vpad), 
+                Padding = new Padding(12, vpad, 15, vpad),
                 Dock = DockStyle.Top,
                 Margin = new Padding(0, 5, 0, 0)
             };
-            
+
             ctrl.Dock = DockStyle.Fill;
             ctrl.BackColor = AppColors.BgInput;
             ctrl.ForeColor = AppColors.TextPrimary;
-            
+
             pnl.Controls.Add(ctrl);
             return pnl;
         }
@@ -340,7 +344,7 @@ namespace CourseGuard.Frontend.Forms.Admin
         {
             pnlInfoTab.Visible = toInfo;
             pnlStudentTab.Visible = !toInfo;
-            
+
             // Refresh tab painting to update the indicator
             btnTabInfo.Invalidate();
             btnTabStudents.Invalidate();
@@ -350,15 +354,15 @@ namespace CourseGuard.Frontend.Forms.Admin
         {
             btnTabInfo.Click += (s, e) => SwitchTab(true);
             btnTabStudents.Click += (s, e) => SwitchTab(false);
-            
+
             this.Load += CourseManageModal_Load;
-            
+
             btnSave.Click += btnSave_Click;
             btnDelete.Click += btnDelete_Click;
             btnApproveCourse.Click += btnApproveCourse_Click;
             btnRejectCourse.Click += btnRejectCourse_Click;
             btnConfigureSchedule.Click += btnConfigureSchedule_Click;
-            
+
             cboRegStatus.SelectedIndexChanged += async (s, e) => await RefreshStudentDropdown();
             btnApproveStudent.Click += btnApproveStudent_Click;
             btnRemoveStudent.Click += btnRemoveStudent_Click;
@@ -368,17 +372,17 @@ namespace CourseGuard.Frontend.Forms.Admin
         {
             cboStatus.Items.AddRange(new object[] { WorkflowConstants.CourseStatus.Draft, WorkflowConstants.CourseStatus.Pending, WorkflowConstants.CourseStatus.Active, WorkflowConstants.CourseStatus.Rejected, WorkflowConstants.CourseStatus.Closed });
             cboRegStatus.Items.AddRange(new object[] { "Chờ duyệt (Pending)", "Đã tham gia (Approved)", "Tất cả học viên (All)" });
-            
+
             var teachers = await Task.Run(() => _userService.GetByRole("TEACHER"));
             _allStudents = await Task.Run(() => _userService.GetByRole("STUDENT"));
-            
+
             cboTeacher.DataSource = teachers;
             cboTeacher.DisplayMember = "FullName";
             cboTeacher.ValueMember = "Id";
             cboTeacher.SelectedIndex = -1;
-            
+
             cboRegStatus.SelectedIndex = 0;
-            
+
             if (_courseId > 0)
             {
                 var courses = await Task.Run(() => _courseService.GetAllCourses());
@@ -399,7 +403,7 @@ namespace CourseGuard.Frontend.Forms.Admin
                 }
                 btnSave.Text = "Cập nhật";
                 lblTitle.Text = "Chi tiết khóa học";
-                
+
                 SetupFooterActions(true);
             }
             else
@@ -408,7 +412,7 @@ namespace CourseGuard.Frontend.Forms.Admin
                 lblTitle.Text = "Thêm khóa học mới";
                 SetupFooterActions(false);
             }
-            
+
             await RefreshStudentDropdown();
         }
 
@@ -421,7 +425,7 @@ namespace CourseGuard.Frontend.Forms.Admin
             btnCancel = new Button { Text = "Hủy", Tag = "secondary", Height = 35, Width = 100, Cursor = Cursors.Hand };
             btnCancel.Click += (s, e) => this.Close();
             RoundedButtonHelper.Apply(8, btnCancel);
-            
+
             // FlowLayoutPanel for Right actions (Save/Cancel)
             var flpRight = new FlowLayoutPanel { Dock = DockStyle.Right, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, Width = 206, Padding = new Padding(0, 5, 0, 0) };
             btnSave.Width = 96; btnSave.Height = 35; btnSave.Margin = new Padding(8, 0, 0, 0);
@@ -429,7 +433,7 @@ namespace CourseGuard.Frontend.Forms.Admin
             btnSave.ForeColor = Color.White; // Ensure text visibility against primary blue background
             flpRight.Controls.Add(btnSave);
             flpRight.Controls.Add(btnCancel);
-            
+
             // FlowLayoutPanel for Left actions (Schedule/Delete/Approve/Reject)
             var flpLeft = new FlowLayoutPanel { Dock = DockStyle.Left, FlowDirection = FlowDirection.LeftToRight, WrapContents = false, Width = 340, Padding = new Padding(0, 5, 0, 0) };
             btnConfigureSchedule.Text = "Lịch học";
@@ -450,14 +454,14 @@ namespace CourseGuard.Frontend.Forms.Admin
                 flpLeft.Controls.Add(btnApproveCourse);
                 flpLeft.Controls.Add(btnRejectCourse);
             }
-            
+
             pnlInfoActions.Controls.Add(flpRight);
             pnlInfoActions.Controls.Add(flpLeft);
-            
+
             // Re-apply theme to new buttons, then FORCE correct background colors
             AppColors.ApplyTheme(pnlInfoActions);
             RoundedButtonHelper.Apply(8, btnSave, btnDelete, btnApproveCourse, btnRejectCourse, btnConfigureSchedule);
-            
+
             // Must be set AFTER ApplyTheme to prevent being overridden
             pnlInfoActions.BackColor = AppColors.BgBase;
             flpRight.BackColor = AppColors.BgBase;
@@ -473,7 +477,7 @@ namespace CourseGuard.Frontend.Forms.Admin
         {
             if (string.IsNullOrWhiteSpace(txtCourseName.Text)) { MetaTheme.ShowModernDialog("Tên khóa học không được trống"); return; }
             if (cboTeacher.SelectedValue == null) { MetaTheme.ShowModernDialog("Vui lòng chọn giáo viên"); return; }
-            
+
             var course = new CourseModel
             {
                 Id = _courseId > 0 ? _courseId : 0,
@@ -489,7 +493,7 @@ namespace CourseGuard.Frontend.Forms.Admin
                 MeetingLink = _meetingLink,
                 GenerateSchedule = _generateSchedule
             };
-            
+
             if (_courseId > 0)
             {
                 bool ok = await Task.Run(() => _courseService.UpdateCourse(course));
@@ -503,7 +507,7 @@ namespace CourseGuard.Frontend.Forms.Admin
                 else MetaTheme.ShowModernDialog("Thêm thất bại: " + res);
             }
         }
-        
+
         private async void btnDelete_Click(object? sender, EventArgs e)
         {
             if (MetaTheme.ShowModernDialog("Xóa khóa học này?", "Xác nhận", MessageBoxButtons.YesNo) == DialogResult.Yes)
@@ -512,21 +516,21 @@ namespace CourseGuard.Frontend.Forms.Admin
                 if (ok) { this.DialogResult = DialogResult.OK; this.Close(); }
             }
         }
-        
+
         private async void btnApproveCourse_Click(object? sender, EventArgs e)
         {
             bool ok = await Task.Run(() => _courseService.ApproveCourse(_courseId));
             if (ok) { this.DialogResult = DialogResult.OK; this.Close(); }
             else MetaTheme.ShowModernDialog("Chỉ khóa học chờ duyệt mới có thể duyệt.");
         }
-        
+
         private async void btnRejectCourse_Click(object? sender, EventArgs e)
         {
             bool ok = await Task.Run(() => _courseService.RejectCourse(_courseId, "Từ chối bởi Admin"));
             if (ok) { this.DialogResult = DialogResult.OK; this.Close(); }
             else MetaTheme.ShowModernDialog("Chỉ khóa học chờ duyệt mới có thể từ chối.");
         }
-        
+
         private void btnConfigureSchedule_Click(object? sender, EventArgs e)
         {
             using var dialog = new AdminCourseScheduleDialog(
@@ -545,12 +549,12 @@ namespace CourseGuard.Frontend.Forms.Admin
                 _generateSchedule = dialog.GenerateScheduleResult;
             }
         }
-        
+
         private async Task RefreshStudentDropdown()
         {
             if (_courseId <= 0) return;
             string status = cboRegStatus.SelectedItem?.ToString() ?? "Pending";
-            
+
             if (status.Contains("Pending"))
             {
                 var pendings = await Task.Run(() => _courseService.GetPendingEnrollments(_courseId));
@@ -569,99 +573,140 @@ namespace CourseGuard.Frontend.Forms.Admin
                 cboStudent.DisplayMember = "FullName"; cboStudent.ValueMember = "Id";
             }
         }
-        
+
         private async void btnApproveStudent_Click(object? sender, EventArgs e)
         {
             if (cboStudent.SelectedValue is int sid && sid > 0)
             {
-                string? status = await Task.Run(() => _courseService.GetEnrollmentStatus(_courseId, sid));
-                if (status == "PENDING") { await Task.Run(() => _courseService.ApproveEnrollment(_courseId, sid)); }
-                else if (status == "ACTIVE" || status == "APPROVED") { MetaTheme.ShowModernDialog("Đã tham gia rồi."); return; }
-                else { await Task.Run(() => _courseService.EnrollStudent(_courseId, sid)); }
-                MetaTheme.ShowModernDialog("Thành công!");
-                await RefreshStudentDropdown();
+                string filterStatus = cboRegStatus.SelectedItem?.ToString() ?? "Pending";
+                try
+                {
+                    bool updated;
+                    if (filterStatus.Contains("Pending", StringComparison.OrdinalIgnoreCase))
+                    {
+                        updated = await Task.Run(() => _courseService.ApproveEnrollment(_courseId, sid));
+                    }
+                    else if (filterStatus.Contains("Approved", StringComparison.OrdinalIgnoreCase))
+                    {
+                        MetaTheme.ShowModernDialog("Đã tham gia rồi.");
+                        return;
+                    }
+                    else
+                    {
+                        var pendings = await Task.Run(() => _courseService.GetPendingEnrollments(_courseId));
+                        if (pendings.Any(x => x.StudentId == sid))
+                        {
+                            updated = await Task.Run(() => _courseService.ApproveEnrollment(_courseId, sid));
+                        }
+                        else
+                        {
+                            var approveds = await Task.Run(() => _courseService.GetEnrollmentsByStatus(_courseId, "ACTIVE"));
+                            if (approveds.Any(x => x.StudentId == sid))
+                            {
+                                MetaTheme.ShowModernDialog("Đã tham gia rồi.");
+                                return;
+                            }
+                            updated = await Task.Run(() => _courseService.EnrollStudent(_courseId, sid));
+                        }
+                    }
+
+                    MetaTheme.ShowModernDialog(updated ? "Thành công!" : "Không thể cập nhật ghi danh. Vui lòng kiểm tra lại danh sách.");
+                    await RefreshStudentDropdown();
+                }
+                catch (Exception ex)
+                {
+                    MetaTheme.ShowModernDialog("Không thể phê duyệt học viên: " + ex.Message, "Lỗi", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
             }
         }
-        
+
         private async void btnRemoveStudent_Click(object? sender, EventArgs e)
         {
             if (cboStudent.SelectedValue is int sid && sid > 0)
             {
-                await Task.Run(() => _courseService.RejectEnrollment(_courseId, sid));
-                MetaTheme.ShowModernDialog("Đã xóa/từ chối!");
-                await RefreshStudentDropdown();
+                try
+                {
+                    bool removed = await Task.Run(() => _courseService.RejectEnrollment(_courseId, sid));
+                    MetaTheme.ShowModernDialog(removed ? "Đã xóa/từ chối!" : "Không thể xóa/từ chối ghi danh.");
+                    await RefreshStudentDropdown();
+                }
+                catch (Exception ex)
+                {
+                    MetaTheme.ShowModernDialog("Không thể xóa/từ chối học viên: " + ex.Message, "Lỗi", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
             }
         }
-    }
-    
-    public class DarkDatePicker : Panel
-    {
-        private TextBox txt;
-        private Button btn;
-        private DateTime _val = DateTime.Now;
-        
-        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
-        public DateTime Value 
-        { 
-            get => _val; 
-            set { _val = value; txt.Text = _val.ToString("dd/MM/yyyy"); } 
-        }
-        
-        public DarkDatePicker()
+
+
+        public class DarkDatePicker : Panel
         {
-            this.BackColor = AppColors.BgInput;
-            this.Cursor = Cursors.Hand;
-            this.Padding = new Padding(12, 7, 4, 7);
-            this.MinimumSize = new Size(156, 34);
-            this.SetStyle(ControlStyles.ResizeRedraw, true);
-            
-            txt = new TextBox { Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, ReadOnly = true, BackColor = AppColors.BgInput, ForeColor = AppColors.TextPrimary, Font = new Font("Segoe UI", 10), Cursor = Cursors.Hand, TabStop = false };
-            txt.AutoSize = false;
-            
-            btn = new Button { Dock = DockStyle.Right, Width = 36, FlatStyle = FlatStyle.Flat, Text = "📅", Cursor = Cursors.Hand, BackColor = AppColors.BgInput, ForeColor = AppColors.TextSecondary, Font = new Font("Segoe UI Symbol", 8.5f), TabStop = false, UseVisualStyleBackColor = false };
-            btn.FlatAppearance.BorderSize = 0;
-            btn.FlatAppearance.MouseOverBackColor = AppColors.BgCardHover;
-            btn.FlatAppearance.MouseDownBackColor = AppColors.BgElevated;
-            btn.Click += (s, e) => ShowCalendar();
-            txt.Click += (s, e) => ShowCalendar();
-            this.Click += (s, e) => ShowCalendar();
-            
-            this.Controls.Add(txt);
-            this.Controls.Add(btn);
-            Value = DateTime.Now;
-        }
-        
-        public int GetPreferredInnerHeight() { return txt.PreferredHeight; }
-        
-        private void ShowCalendar()
-        {
-            // AutoSize form so it adapts to all MonthCalendar navigation views
-            var f = new Form
+            private TextBox txt;
+            private Button btn;
+            private DateTime _val = DateTime.Now;
+
+            [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+            public DateTime Value
             {
-                StartPosition = FormStartPosition.Manual,
-                FormBorderStyle = FormBorderStyle.None,
-                AutoSize = true,
-                AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                BackColor = Color.FromArgb(30, 30, 46)
-            };
-            
-            var mc = new MonthCalendar
+                get => _val;
+                set { _val = value; txt.Text = _val.ToString("dd/MM/yyyy"); }
+            }
+
+            public DarkDatePicker()
             {
-                MaxSelectionCount = 1,
-                Dock = DockStyle.None, // Don't Dock so AutoSize works
-                CalendarDimensions = new Size(1, 1)
-            };
-            mc.SetDate(Value);
-            mc.DateSelected += (s, ev) => { Value = mc.SelectionStart; f.Close(); };
-            f.Controls.Add(mc);
-            
-            // Position below the picker, ensure it doesn't go off screen
-            var pt = this.PointToScreen(new Point(0, this.Height + 2));
-            f.Location = pt;
-            
-            f.Deactivate += (s, ev) => f.Close();
-            f.Show();
-            f.Focus();
+                this.BackColor = AppColors.BgInput;
+                this.Cursor = Cursors.Hand;
+                this.Padding = new Padding(12, 7, 4, 7);
+                this.MinimumSize = new Size(156, 34);
+                this.SetStyle(ControlStyles.ResizeRedraw, true);
+
+                txt = new TextBox { Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, ReadOnly = true, BackColor = AppColors.BgInput, ForeColor = AppColors.TextPrimary, Font = new Font("Segoe UI", 10), Cursor = Cursors.Hand, TabStop = false };
+                txt.AutoSize = false;
+
+                btn = new Button { Dock = DockStyle.Right, Width = 36, FlatStyle = FlatStyle.Flat, Text = "📅", Cursor = Cursors.Hand, BackColor = AppColors.BgInput, ForeColor = AppColors.TextSecondary, Font = new Font("Segoe UI Symbol", 8.5f), TabStop = false, UseVisualStyleBackColor = false };
+                btn.FlatAppearance.BorderSize = 0;
+                btn.FlatAppearance.MouseOverBackColor = AppColors.BgCardHover;
+                btn.FlatAppearance.MouseDownBackColor = AppColors.BgElevated;
+                btn.Click += (s, e) => ShowCalendar();
+                txt.Click += (s, e) => ShowCalendar();
+                this.Click += (s, e) => ShowCalendar();
+
+                this.Controls.Add(txt);
+                this.Controls.Add(btn);
+                Value = DateTime.Now;
+            }
+
+            public int GetPreferredInnerHeight() { return txt.PreferredHeight; }
+
+            private void ShowCalendar()
+            {
+                // AutoSize form so it adapts to all MonthCalendar navigation views
+                var f = new Form
+                {
+                    StartPosition = FormStartPosition.Manual,
+                    FormBorderStyle = FormBorderStyle.None,
+                    AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    BackColor = Color.FromArgb(30, 30, 46)
+                };
+
+                var mc = new MonthCalendar
+                {
+                    MaxSelectionCount = 1,
+                    Dock = DockStyle.None, // Don't Dock so AutoSize works
+                    CalendarDimensions = new Size(1, 1)
+                };
+                mc.SetDate(Value);
+                mc.DateSelected += (s, ev) => { Value = mc.SelectionStart; f.Close(); };
+                f.Controls.Add(mc);
+
+                // Position below the picker, ensure it doesn't go off screen
+                var pt = this.PointToScreen(new Point(0, this.Height + 2));
+                f.Location = pt;
+
+                f.Deactivate += (s, ev) => f.Close();
+                f.Show();
+                f.Focus();
+            }
         }
     }
 }

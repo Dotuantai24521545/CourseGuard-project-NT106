@@ -15,6 +15,7 @@ using CourseGuard.Backend.Data;
 using System.IO;
 using System.Drawing.Printing;
 using CourseGuard.Frontend.Forms.Admin;
+using static CourseGuard.Frontend.Forms.Admin.CourseManageModal;
 using CourseGuard.Frontend.Theme;
 using CourseGuard.Frontend.UserControls.Teacher;
 
