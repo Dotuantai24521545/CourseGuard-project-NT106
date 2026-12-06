@@ -22,6 +22,7 @@ namespace CourseGuard.Frontend.Forms.Admin
         private Point startPoint = new Point(0, 0);
 
         private List<UserModel> _allStudents = new List<UserModel>();
+        private HashSet<int> _pendingStudentIds = new HashSet<int>();
 
         private DarkDatePicker customDtpStartDate = null!;
         private DarkDatePicker customDtpEndDate = null!;
@@ -66,6 +67,7 @@ namespace CourseGuard.Frontend.Forms.Admin
 
             btnApproveStudent.Tag = "primary";
             btnRemoveStudent.Tag = "danger"; // Use danger instead of secondary for Xóa
+            btnRemoveStudent.Text = "Từ chối";
 
             // Tab buttons modernization
             btnTabInfo.FlatStyle = FlatStyle.Flat;
@@ -364,6 +366,7 @@ namespace CourseGuard.Frontend.Forms.Admin
             btnConfigureSchedule.Click += btnConfigureSchedule_Click;
 
             cboRegStatus.SelectedIndexChanged += async (s, e) => await RefreshStudentDropdown();
+            cboStudent.SelectedIndexChanged += (s, e) => UpdateStudentActionButtons();
             btnApproveStudent.Click += btnApproveStudent_Click;
             btnRemoveStudent.Click += btnRemoveStudent_Click;
         }
@@ -554,10 +557,11 @@ namespace CourseGuard.Frontend.Forms.Admin
         {
             if (_courseId <= 0) return;
             string status = cboRegStatus.SelectedItem?.ToString() ?? "Pending";
+            var pendings = await Task.Run(() => _courseService.GetPendingEnrollments(_courseId));
+            _pendingStudentIds = pendings.Select(x => x.StudentId).ToHashSet();
 
             if (status.Contains("Pending"))
             {
-                var pendings = await Task.Run(() => _courseService.GetPendingEnrollments(_courseId));
                 cboStudent.DataSource = pendings.Count > 0 ? pendings : new List<EnrollmentModel> { new EnrollmentModel { StudentId = -1, StudentName = "Không có" } };
                 cboStudent.DisplayMember = "StudentName"; cboStudent.ValueMember = "StudentId";
             }
@@ -572,6 +576,16 @@ namespace CourseGuard.Frontend.Forms.Admin
                 cboStudent.DataSource = _allStudents.Count > 0 ? _allStudents : new List<UserModel> { new UserModel { Id = -1, FullName = "Không có" } };
                 cboStudent.DisplayMember = "FullName"; cboStudent.ValueMember = "Id";
             }
+
+            UpdateStudentActionButtons();
+        }
+
+        private void UpdateStudentActionButtons()
+        {
+            bool isPendingSelected = cboStudent.SelectedValue is int sid
+                && sid > 0
+                && _pendingStudentIds.Contains(sid);
+            btnRemoveStudent.Enabled = isPendingSelected;
         }
 
         private async void btnApproveStudent_Click(object? sender, EventArgs e)
@@ -581,9 +595,11 @@ namespace CourseGuard.Frontend.Forms.Admin
                 string filterStatus = cboRegStatus.SelectedItem?.ToString() ?? "Pending";
                 try
                 {
+                    bool updated;
                     if (filterStatus.Contains("Pending", StringComparison.OrdinalIgnoreCase))
                     {
-                        await Task.Run(() => _courseService.ApproveEnrollment(_courseId, sid));
+                        updated = await Task.Run(
+                            () => _courseService.ApproveEnrollment(_courseId, sid));
                     }
                     else if (filterStatus.Contains("Approved", StringComparison.OrdinalIgnoreCase))
                     {
@@ -592,29 +608,40 @@ namespace CourseGuard.Frontend.Forms.Admin
                     }
                     else
                     {
-                        var pendings = await Task.Run(() => _courseService.GetPendingEnrollments(_courseId));
+                        var pendings = await Task.Run(
+                            () => _courseService.GetPendingEnrollments(_courseId));
                         if (pendings.Any(x => x.StudentId == sid))
                         {
-                            await Task.Run(() => _courseService.ApproveEnrollment(_courseId, sid));
+                            updated = await Task.Run(
+                                () => _courseService.ApproveEnrollment(_courseId, sid));
                         }
                         else
                         {
-                            var approveds = await Task.Run(() => _courseService.GetEnrollmentsByStatus(_courseId, "ACTIVE"));
+                            var approveds = await Task.Run(
+                                () => _courseService.GetEnrollmentsByStatus(_courseId, "ACTIVE"));
                             if (approveds.Any(x => x.StudentId == sid))
                             {
                                 MetaTheme.ShowModernDialog("Đã tham gia rồi.");
                                 return;
                             }
-                            await Task.Run(() => _courseService.EnrollStudent(_courseId, sid));
+                            updated = await Task.Run(
+                                () => _courseService.EnrollStudent(_courseId, sid));
                         }
                     }
 
-                    MetaTheme.ShowModernDialog("Thành công!");
+                    string msg = updated
+                        ? "Thành công!"
+                        : "Không thể cập nhật ghi danh. Vui lòng kiểm tra lại danh sách.";
+                    MetaTheme.ShowModernDialog(msg);
                     await RefreshStudentDropdown();
                 }
                 catch (Exception ex)
                 {
-                    MetaTheme.ShowModernDialog("Không thể phê duyệt học viên: " + ex.Message, "Lỗi", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    MetaTheme.ShowModernDialog(
+                        "Không thể phê duyệt học viên: " + ex.Message,
+                        "Lỗi",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Error);
                 }
             }
         }
@@ -625,13 +652,21 @@ namespace CourseGuard.Frontend.Forms.Admin
             {
                 try
                 {
-                    await Task.Run(() => _courseService.RejectEnrollment(_courseId, sid));
-                    MetaTheme.ShowModernDialog("Đã xóa/từ chối!");
+                    bool rejected = await Task.Run(
+                        () => _courseService.RejectEnrollment(_courseId, sid));
+                    string msg = rejected
+                        ? "Đã từ chối yêu cầu!"
+                        : "Không thể từ chối yêu cầu ghi danh.";
+                    MetaTheme.ShowModernDialog(msg);
                     await RefreshStudentDropdown();
                 }
                 catch (Exception ex)
                 {
-                    MetaTheme.ShowModernDialog("Không thể xóa/từ chối học viên: " + ex.Message, "Lỗi", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    MetaTheme.ShowModernDialog(
+                        "Không thể từ chối yêu cầu: " + ex.Message,
+                        "Lỗi",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Error);
                 }
             }
         }
