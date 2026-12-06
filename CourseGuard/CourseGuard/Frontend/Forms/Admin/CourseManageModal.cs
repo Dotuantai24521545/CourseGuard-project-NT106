@@ -23,6 +23,7 @@ namespace CourseGuard.Frontend.Forms.Admin
 
         private List<UserModel> _allStudents = new List<UserModel>();
         private HashSet<int> _pendingStudentIds = new HashSet<int>();
+        private int _studentLoadVersion = 0;
 
         private DarkDatePicker customDtpStartDate = null!;
         private DarkDatePicker customDtpEndDate = null!;
@@ -556,28 +557,101 @@ namespace CourseGuard.Frontend.Forms.Admin
         private async Task RefreshStudentDropdown()
         {
             if (_courseId <= 0) return;
+
+            int loadVersion = ++_studentLoadVersion;
             string status = cboRegStatus.SelectedItem?.ToString() ?? "Pending";
-            var pendings = await Task.Run(() => _courseService.GetPendingEnrollments(_courseId));
-            _pendingStudentIds = pendings.Select(x => x.StudentId).ToHashSet();
+
+            // Xóa trạng thái chờ cũ và tắt tạm nút Từ chối trong lúc tải lượt mới
+            _pendingStudentIds = new HashSet<int>();
+            UpdateStudentActionButtons();
 
             if (status.Contains("Pending"))
             {
-                cboStudent.DataSource = pendings.Count > 0 ? pendings : new List<EnrollmentModel> { new EnrollmentModel { StudentId = -1, StudentName = "Không có" } };
-                cboStudent.DisplayMember = "StudentName"; cboStudent.ValueMember = "StudentId";
+                try
+                {
+                    var pendings = await Task.Run(() => _courseService.GetPendingEnrollments(_courseId));
+                    if (loadVersion != _studentLoadVersion || IsDisposed) return;
+
+                    _pendingStudentIds = pendings.Select(x => x.StudentId).ToHashSet();
+                    cboStudent.DataSource = pendings.Count > 0
+                        ? pendings
+                        : new List<EnrollmentModel> { new EnrollmentModel { StudentId = -1, StudentName = "Không có" } };
+                    cboStudent.DisplayMember = "StudentName";
+                    cboStudent.ValueMember = "StudentId";
+                    UpdateStudentActionButtons();
+                }
+                catch (Exception ex)
+                {
+                    if (loadVersion != _studentLoadVersion || IsDisposed) return;
+
+                    _pendingStudentIds = new HashSet<int>();
+                    UpdateStudentActionButtons();
+                    MetaTheme.ShowModernDialog(
+                        "Không thể kiểm tra được trạng thái chờ duyệt: " + ex.Message,
+                        "Lỗi",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Error);
+                }
             }
             else if (status.Contains("Approved"))
             {
-                var approveds = await Task.Run(() => _courseService.GetEnrollmentsByStatus(_courseId, "ACTIVE"));
-                cboStudent.DataSource = approveds.Count > 0 ? approveds : new List<EnrollmentModel> { new EnrollmentModel { StudentId = -1, StudentName = "Không có" } };
-                cboStudent.DisplayMember = "StudentName"; cboStudent.ValueMember = "StudentId";
+                try
+                {
+                    var approveds = await Task.Run(() => _courseService.GetEnrollmentsByStatus(_courseId, "ACTIVE"));
+                    if (loadVersion != _studentLoadVersion || IsDisposed) return;
+
+                    _pendingStudentIds = new HashSet<int>();
+                    cboStudent.DataSource = approveds.Count > 0
+                        ? approveds
+                        : new List<EnrollmentModel> { new EnrollmentModel { StudentId = -1, StudentName = "Không có" } };
+                    cboStudent.DisplayMember = "StudentName";
+                    cboStudent.ValueMember = "StudentId";
+                    UpdateStudentActionButtons();
+                }
+                catch (Exception ex)
+                {
+                    if (loadVersion != _studentLoadVersion || IsDisposed) return;
+
+                    _pendingStudentIds = new HashSet<int>();
+                    UpdateStudentActionButtons();
+                    MetaTheme.ShowModernDialog(
+                        "Không thể tải danh sách đã tham gia: " + ex.Message,
+                        "Lỗi",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Error);
+                }
             }
             else
             {
-                cboStudent.DataSource = _allStudents.Count > 0 ? _allStudents : new List<UserModel> { new UserModel { Id = -1, FullName = "Không có" } };
-                cboStudent.DisplayMember = "FullName"; cboStudent.ValueMember = "Id";
-            }
+                // Hiện ngay _allStudents và mặc định tắt Từ chối trước khi gọi API kiểm tra trạng thái
+                cboStudent.DataSource = _allStudents.Count > 0
+                    ? _allStudents
+                    : new List<UserModel> { new UserModel { Id = -1, FullName = "Không có" } };
+                cboStudent.DisplayMember = "FullName";
+                cboStudent.ValueMember = "Id";
+                UpdateStudentActionButtons();
 
-            UpdateStudentActionButtons();
+                try
+                {
+                    var pendings = await Task.Run(() => _courseService.GetPendingEnrollments(_courseId));
+                    if (loadVersion != _studentLoadVersion || IsDisposed) return;
+
+                    _pendingStudentIds = pendings.Select(x => x.StudentId).ToHashSet();
+                    UpdateStudentActionButtons();
+                }
+                catch (Exception ex)
+                {
+                    if (loadVersion != _studentLoadVersion || IsDisposed) return;
+
+                    _pendingStudentIds = new HashSet<int>();
+                    UpdateStudentActionButtons();
+                    MetaTheme.ShowModernDialog(
+                        "Không thể kiểm tra được trạng thái chờ duyệt: " + ex.Message,
+                        "Cảnh báo",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Warning);
+                }
+            }
         }
 
         private void UpdateStudentActionButtons()
