@@ -156,19 +156,23 @@ namespace CourseGuard.Frontend.Forms.Teacher
             var logs = _controller.GetAttendanceSummary(_teacherId, selected.Id);
             var table = new DataTable();
             table.Columns.Add("Họ tên", typeof(string));
-            table.Columns.Add("Vào lúc", typeof(string));
-            table.Columns.Add("Ra lúc", typeof(string));
-            table.Columns.Add("Thời lượng", typeof(string));
-            table.Columns.Add("Hợp lệ", typeof(string));
+            table.Columns.Add("Vào lớp lúc", typeof(string));
+            table.Columns.Add("Rời lớp lúc", typeof(string));
+            table.Columns.Add("Số lần vào", typeof(int));
+            table.Columns.Add("Tổng thời gian", typeof(string));
+            table.Columns.Add($"Hợp lệ (≥ {AttendanceLogModel.ValidMinutes} phút)", typeof(string));
 
             foreach (AttendanceLogModel log in logs)
             {
                 table.Rows.Add(
                     log.StudentName,
-                    log.JoinedAt.ToString("dd/MM/yyyy HH:mm"),
-                    log.LeftAt?.ToString("dd/MM/yyyy HH:mm") ?? "",
-                    $"{log.DurationMinutes} phút",
-                    log.IsValid ? "Có" : "Không");
+                    SystemTimeFormatter.FormatVietnamTime(log.JoinedAt),
+                    log.IsInClass
+                        ? "Đang trong lớp"
+                        : log.LeftAt.HasValue ? SystemTimeFormatter.FormatVietnamTime(log.LeftAt.Value) : "Không ghi nhận",
+                    log.JoinCount,
+                    FormatDuration(log.DurationMinutes),
+                    log.IsValid ? "Có" : log.IsInClass ? "Chưa đủ" : "Không");
             }
 
             _bindingSource.DataSource = table;
@@ -176,6 +180,13 @@ namespace CourseGuard.Frontend.Forms.Teacher
             _grid.Visible = hasLogs;
             _emptyLabel.Visible = !hasLogs;
             _emptyLabel.Text = "Chưa có lần điểm danh nào cho buổi học này.";
+        }
+
+        private static string FormatDuration(int minutes)
+        {
+            if (minutes < 60)
+                return $"{minutes} phút";
+            return $"{minutes / 60} giờ {minutes % 60:00} phút";
         }
 
         private sealed class SessionOption

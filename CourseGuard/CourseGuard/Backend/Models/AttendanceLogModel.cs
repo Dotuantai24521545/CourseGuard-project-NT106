@@ -15,5 +15,14 @@ namespace CourseGuard.Backend.Models
         public int DurationMinutes { get; set; }
         public bool IsValid { get; set; }
         public DateTime CreatedAt { get; set; }
+
+        /// <summary>Total minutes in class a student needs for the session to count.</summary>
+        public const int ValidMinutes = 30;
+
+        /// <summary>How many times the student entered the class in this session.</summary>
+        public int JoinCount { get; set; } = 1;
+
+        /// <summary>The student is still in the class, which is still open.</summary>
+        public bool IsInClass { get; set; }
     }
 }

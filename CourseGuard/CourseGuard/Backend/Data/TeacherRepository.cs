@@ -289,27 +289,55 @@ namespace CourseGuard.Backend.Data
 
             using var connection = _dbContext.CreateConnection();
             connection.Open();
+            // One row per student. A student who drops out and comes back gets a new log row each
+            // time, so validity is judged on the total time in class, not on any single stretch.
+            // Time is summed from the timestamps, because each stored duration_minutes is rounded
+            // down and several short stretches would otherwise lose minutes.
+            // The columns are TIMESTAMP holding the database clock (UTC); AT TIME ZONE turns them
+            // into real instants so the dialog can show local time.
             using var command = new NpgsqlCommand(@"
-                SELECT al.id,
-                       al.student_id,
-                       al.session_id,
+                WITH logs AS (
+                    SELECT al.id,
+                           al.student_id,
+                           al.session_id,
+                           al.joined_at,
+                           al.left_at,
+                           COALESCE(al.created_at, al.joined_at) AS created_at,
+                           CASE
+                               WHEN al.left_at IS NOT NULL THEN GREATEST(EXTRACT(EPOCH FROM (al.left_at - al.joined_at)), 0)
+                               WHEN COALESCE(os.is_opened, FALSE) THEN GREATEST(EXTRACT(EPOCH FROM (LOCALTIMESTAMP - al.joined_at)), 0)
+                               ELSE 0
+                           END AS seconds,
+                           (al.left_at IS NULL AND COALESCE(os.is_opened, FALSE)) AS in_class
+                    FROM attendance_logs al
+                    JOIN online_sessions os ON os.id = al.session_id
+                    JOIN courses c ON c.id = os.course_id
+                    WHERE al.session_id = @session_id
+                      AND c.teacher_id = @teacher_id
+                )
+                SELECT MIN(l.id),
+                       l.student_id,
+                       l.session_id,
                        COALESCE(u.full_name, u.username, ''),
                        COALESCE(c.name, ''),
                        COALESCE(os.title, ''),
-                       al.joined_at,
-                       al.left_at,
-                       COALESCE(al.duration_minutes, 0),
-                       COALESCE(al.is_valid, FALSE),
-                       COALESCE(al.created_at, al.joined_at)
-                FROM attendance_logs al
-                JOIN users u ON u.id = al.student_id
-                JOIN online_sessions os ON os.id = al.session_id
+                       MIN(l.joined_at) AT TIME ZONE current_setting('TimeZone'),
+                       CASE WHEN BOOL_OR(l.in_class) THEN NULL
+                            ELSE MAX(l.left_at) AT TIME ZONE current_setting('TimeZone') END,
+                       CAST(FLOOR(SUM(l.seconds) / 60) AS INTEGER),
+                       SUM(l.seconds) >= @valid_minutes * 60,
+                       MIN(l.created_at) AT TIME ZONE current_setting('TimeZone'),
+                       CAST(COUNT(*) AS INTEGER),
+                       BOOL_OR(l.in_class)
+                FROM logs l
+                JOIN users u ON u.id = l.student_id
+                JOIN online_sessions os ON os.id = l.session_id
                 JOIN courses c ON c.id = os.course_id
-                WHERE al.session_id = @session_id
-                  AND c.teacher_id = @teacher_id
-                ORDER BY al.joined_at DESC, al.id DESC", connection);
+                GROUP BY l.student_id, l.session_id, u.full_name, u.username, c.name, os.title
+                ORDER BY MIN(l.joined_at) ASC, l.student_id", connection);
             command.Parameters.AddWithValue("@teacher_id", teacherId);
             command.Parameters.AddWithValue("@session_id", sessionId);
+            command.Parameters.AddWithValue("@valid_minutes", AttendanceLogModel.ValidMinutes);
 
             using var reader = command.ExecuteReader();
             while (reader.Read())
@@ -326,7 +354,9 @@ namespace CourseGuard.Backend.Data
                     LeftAt = reader.IsDBNull(7) ? null : reader.GetDateTime(7),
                     DurationMinutes = reader.GetInt32(8),
                     IsValid = reader.GetBoolean(9),
-                    CreatedAt = reader.GetDateTime(10)
+                    CreatedAt = reader.GetDateTime(10),
+                    JoinCount = reader.GetInt32(11),
+                    IsInClass = reader.GetBoolean(12)
                 });
             }
 
