@@ -21,8 +21,10 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
         private const int FooterHeight = 30;
         private const int BumpCaptionHeight = 18;
         private static readonly Padding CardPadding = new(16, 14, 16, 12);
-        // Avatar/spacer columns on both sides of the bubble (see BuildLayout).
-        private const int SideColumnsWidth = 2 * (AvatarSize + 8);
+        // Columns beside the bubble (see BuildLayout): the avatar column, and a narrow gap on the
+        // other side so a narrow chat (the classroom chat window) still has room for the card.
+        private const int AvatarColumnWidth = AvatarSize + 8;
+        private const int GapColumnWidth = 8;
 
         private readonly ChatMessageModel _message;
         private readonly PollModel _poll;
@@ -130,9 +132,9 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
                 Margin = Padding.Empty,
                 Padding = Padding.Empty
             };
-            row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, AvatarSize + 8));
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, _isMine ? GapColumnWidth : AvatarColumnWidth));
             row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, AvatarSize + 8));
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, GapColumnWidth));
 
             Control content = CreateContentStack();
             if (_isMine)
@@ -334,7 +336,7 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
             int width = Math.Min(MaxBubbleWidth, Math.Max(MinBubbleWidth, availableWidth - reserved));
             // Never wider than the space between the side columns: in a narrow chat (the classroom
             // chat window) the minimum width used to push the right edge and the percentages out.
-            int fits = availableWidth - SideColumnsWidth - 6;
+            int fits = availableWidth - (_isMine ? GapColumnWidth : AvatarColumnWidth) - GapColumnWidth - 6;
             return Math.Max(200, Math.Min(width, fits));
         }
 
