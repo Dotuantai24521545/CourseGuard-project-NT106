@@ -64,6 +64,7 @@ namespace CourseGuard.Frontend.Forms.Student
         private bool _isWebRtcMediaActive;
         private bool _hasActiveLiveStatus;
         private bool _isClosing;
+        private bool _classEndedByTeacher;
         private bool _cleanupComplete;
         private const int MaxVisiblePeerTiles = 8;
         private bool _isChatVisible;
@@ -674,6 +675,7 @@ namespace CourseGuard.Frontend.Forms.Student
                 string state = e.State.ToLowerInvariant();
                 bool shouldSuspendNativeMedia = state is "requesting-device" or "media-ready" or "started" or "connected";
                 bool shouldRestoreNativeFallback = state is "failed" or "left";
+                if (_classEndedByTeacher || _isClosing) return;
 
                 if (shouldSuspendNativeMedia)
                 {
@@ -1164,6 +1166,11 @@ namespace CourseGuard.Frontend.Forms.Student
         /// <summary>The page reports which devices actually started, so the buttons match reality.</summary>
         private void HandleLocalMediaStateEvent(WebRtcClassroomEventArgs e)
         {
+            if (string.Equals(e.EventName, "room-closed", StringComparison.OrdinalIgnoreCase))
+            {
+                this.InvokeIfRequired(CloseBecauseClassEnded);
+                return;
+            }
             if (!string.Equals(e.EventName, "local-media-state", StringComparison.OrdinalIgnoreCase)) return;
             bool mic = e.Payload.TryGetProperty("mic", out var micValue) && micValue.ValueKind == System.Text.Json.JsonValueKind.True;
             bool camera = e.Payload.TryGetProperty("camera", out var cameraValue) && cameraValue.ValueKind == System.Text.Json.JsonValueKind.True;
@@ -1173,6 +1180,21 @@ namespace CourseGuard.Frontend.Forms.Student
                 _isCameraOn = camera;
                 UpdateClassroomPresentation();
             });
+        }
+
+        /// <summary>
+        /// The teacher ended the class: the server closed this student's classroom connection. Close
+        /// the window (which also records leaving for attendance) and say why, instead of leaving an
+        /// empty classroom with the native camera/mic buttons.
+        /// </summary>
+        private void CloseBecauseClassEnded()
+        {
+            if (_classEndedByTeacher || _isClosing || IsDisposed) return;
+            _classEndedByTeacher = true;
+            SafeAddEvent("Giáo viên đã kết thúc lớp học.");
+            IWin32Window? owner = Owner;
+            Close();
+            MetaTheme.ShowModernDialog(owner, "Giáo viên đã kết thúc lớp học.", "Lớp học đã kết thúc");
         }
 
         /// <summary>
