@@ -39,6 +39,8 @@ Kestrel giới hạn body 8 MB, đủ cho tệp 5 MB mã hóa base64 trong JSON.
 - Tối đa 32 kết nối mỗi lớp ở server; giao diện WebRTC giới hạn 5 học viên có video.
 - Trước khi mở/vào lớp, `ClassroomPreJoinDialog` cho chọn bật/tắt camera và mic (nhớ lựa chọn đến khi tắt app). Trang lớp học bắt đầu đúng trạng thái đó (`micEnabled`/`cameraEnabled` trong cấu hình WebView) và báo lại `local-media-state` để nút native khớp; thiết bị không có thì luôn là tắt.
 - Giơ tay đi qua trang WebRTC: học viên gửi `hand-state {h:1|0}`, ô video của học viên có viền và nhãn "✋ Giơ tay" (xếp lên đầu dải), form giáo viên hiện dải vàng ghi tên người đang giơ tay kèm âm báo. Người giơ tay rời lớp thì tên được gỡ.
+- Ghim (như Meet/Teams): mỗi ô có nút "📌 Ghim"; ô được ghim phóng to, các ô khác xếp cột bên phải. Học viên vào lớp thấy giáo viên được ghim sẵn, có thể bỏ ghim (về dạng lưới) hoặc ghim người khác; giáo viên vào lớp ở dạng lưới. Khi giáo viên bắt đầu trình bày, màn hình chiếm chỗ ghim; tắt trình bày thì về lại mặc định. Ghim chỉ đổi giao diện máy mình, không gửi cho người khác. Góc phải dưới mỗi ô có nhãn "Teacher"/"Student" (cả ô màn hình đang trình bày) để biết ai là giáo viên.
+- Giáo viên kết thúc lớp: trang của học viên nhận mã đóng `4001` và báo `room-closed`; form học viên tự đóng (ghi rời lớp như khi bấm "Rời lớp") và báo "Giáo viên đã kết thúc lớp học."
 - Kết nối native (`TcpClassroomClient`) bỏ qua tin không đọc được (tín hiệu WebRTC cùng phòng) thay vì ngắt vòng nhận, và chuẩn hóa vai trò người gửi thành chữ hoa.
 - Điểm danh (`Điểm danh buổi học`): mỗi lần vào/ra tạo một dòng `attendance_logs`; hộp thoại gộp theo học viên — giờ vào đầu tiên, giờ rời cuối cùng (hoặc "Đang trong lớp"), số lần vào, tổng thời gian tính từ timestamp. Hợp lệ khi tổng ≥ 30 phút (`AttendanceLogModel.ValidMinutes`). Cột thời gian lưu giờ UTC của database; truy vấn chuyển bằng `AT TIME ZONE` và hộp thoại hiện giờ Việt Nam.
 
@@ -87,6 +89,7 @@ Chạy `classroom.js` trong WebView giả, `RTCPeerConnection` giả xếp thao 
 - trình bày màn hình (DOM giả mô phỏng việc trình duyệt dừng thẻ video khi gỡ khỏi trang): trong lúc trình bày học viên vẫn thấy và nghe giáo viên ở dải bên dưới; tắt trình bày thì camera và tiếng giáo viên chạy lại; lần trình bày thứ hai không bị đứng hình; màn hình của giáo viên không có camera/mic vẫn hiện là màn hình (nhận theo id luồng giáo viên gửi kèm `screen-share-state`).
 - vào lớp với camera/mic đã tắt: không thiết bị nào bật, `local-media-state` và `participant-join` đều báo tắt; không chọn gì thì bật thiết bị có sẵn;
 - giơ tay: học viên gửi `hand-state` và ô của mình được đánh dấu; giáo viên nhận sự kiện `hand-state` khi học viên giơ/hạ tay và ô học viên được đánh dấu.
+- ghim: học viên vào lớp thấy giáo viên được ghim, bỏ ghim về lưới, ghim ô khác được; trình bày màn hình chiếm chỗ ghim rồi trả lại giáo viên khi tắt; giáo viên bắt đầu ở dạng lưới và ghim được học viên; mỗi ô (kể cả màn hình trình bày) có nhãn Teacher/Student.
 
 Thủ công trên hai máy — chạy cùng một máy không chứng minh NAT/TURN. Ghi kết quả, máy/mạng và log (đã che dữ liệu nhạy cảm) vào PR:
 
