@@ -18,6 +18,7 @@ using CourseGuard.Frontend.UserControls.Student;
 using CourseGuard.Frontend.UserControls.Teacher;
 using System.Data;
 using System.Drawing;
+using System.Net.WebSockets;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Threading;
@@ -1422,6 +1423,82 @@ Run("course chat panel ignores stale messages when course loads complete out of 
         throw new InvalidOperationException(failure.Message, failure);
 });
 
+Run("course chat panel shows pending-access hint instead of error and stops polling", () =>
+{
+    Exception? failure = null;
+    bool previousStartRealtime = CourseChatPanel.StartRealtimeForTesting;
+    try
+    {
+        CourseChatPanel.StartRealtimeForTesting = false;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+
+                using var panel = new CourseChatPanel(
+                    99,
+                    (ChatController)RuntimeHelpers.GetUninitializedObject(typeof(ChatController)),
+                    allowPollCreation: false);
+
+                int deniedRequests = 0;
+                panel.MessageLoaderForTesting = (_, courseId, _, _) =>
+                {
+                    if (courseId == 30)
+                    {
+                        deniedRequests++;
+                        return Task.FromException<List<ChatMessageModel>>(
+                            new CourseGuard.Backend.Services.ServerAccessDeniedException("Bạn không có quyền thực hiện thao tác này."));
+                    }
+
+                    return Task.FromResult(new List<ChatMessageModel> { NewChatMessage(401, courseId, "approved course") });
+                };
+
+                Task pendingLoad = panel.LoadCourseAsync(30, "Pending course");
+                WaitForTaskWithMessagePump(pendingLoad);
+                AssertFalse(pendingLoad.IsFaulted, "a 403 for a pending enrollment must not escape as a background error dialog");
+
+                TextBox input = GetFieldValue<TextBox>(panel, "_input");
+                Button send = GetFieldValue<Button>(panel, "_send");
+                ChatMessageListControl messageList = GetFieldValue<ChatMessageListControl>(panel, "_messageList");
+                AssertTrue(panel.IsChatAccessDenied, "panel must remember that the server refused this course");
+                AssertFalse(input.Enabled, "composer input must be disabled while chat access is refused");
+                AssertFalse(send.Enabled, "send button must be disabled while chat access is refused");
+                AssertEqual(CourseChatPanel.ChatAccessDeniedText, messageList.EmptyStateText);
+
+                MethodInfo refresh = typeof(CourseChatPanel).GetMethod(
+                    "RefreshMessagesAsync",
+                    BindingFlags.Instance | BindingFlags.NonPublic,
+                    new[] { typeof(CancellationToken) })!;
+                WaitForTaskWithMessagePump((Task)refresh.Invoke(panel, new object[] { CancellationToken.None })!);
+                AssertEqual("1", deniedRequests.ToString());
+
+                Task approvedLoad = panel.LoadCourseAsync(40, "Approved course");
+                WaitForTaskWithMessagePump(approvedLoad);
+                AssertFalse(panel.IsChatAccessDenied, "opening another course must clear the refused state");
+                AssertTrue(input.Enabled && send.Enabled, "composer must be usable again in a course the user can access");
+                AssertEqual(ChatMessageListControl.DefaultEmptyStateText, messageList.EmptyStateText);
+                AssertEqual("401", string.Join(",", messageList.LoadedMessageIds));
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+        });
+
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+    }
+    finally
+    {
+        CourseChatPanel.StartRealtimeForTesting = previousStartRealtime;
+    }
+
+    if (failure != null)
+        throw new InvalidOperationException(failure.Message, failure);
+});
+
 Run("legacy student and teacher chat constructors remain available", () =>
 {
     AssertTrue(
@@ -2506,6 +2583,16 @@ Run("plan 04 UserController sets temp expiry when approving password reset", () 
     AssertTrue(
         userCtrlSource.Contains("UpdateUserPassword(userId, passwordHash, tempPasswordExpiresAt)"),
         "UserController RESET action must pass expiry to UpdateUserPassword");
+});
+
+Run("login page uses the verified identity after OTP", () =>
+{
+    string root = RepoRoot();
+    string source = File.ReadAllText(Path.Combine(root, "CourseGuard", "CourseGuard", "Frontend", "Forms", "Login", "LoginPage.cs"));
+    int complete = source.IndexOf("loginResult = AuthService.CompleteMfaLogin(user);", StringComparison.Ordinal);
+    int guard = source.IndexOf("!loginResult.Succeeded || loginResult.User is not UserModel finalUser", StringComparison.Ordinal);
+    int session = source.IndexOf("CurrentUser = finalUser;", StringComparison.Ordinal);
+    AssertTrue(complete >= 0 && guard > complete && session > guard, "The page must use the successful post-OTP result before creating the session");
 });
 
 Run("plan 04 LoginPage handles TempPasswordExpired error code", () =>
@@ -5106,22 +5193,35 @@ Run("student exam answer save failures update inline status without persisting s
     string source = File.ReadAllText(Path.Combine(RepoRoot(), "CourseGuard", "CourseGuard", "Frontend", "Forms", "Student", "DoExamForm.cs"));
     string methodSource = ExtractMethodSource(source, "private void SaveSelectedAnswer");
     int saveCallIndex = methodSource.IndexOf("SaveStudentExamAnswer", StringComparison.Ordinal);
-    int assignmentIndex = methodSource.IndexOf("question.SelectedOption = option", StringComparison.Ordinal);
-    int successBlockIndex = methodSource.IndexOf("if (saved)", StringComparison.Ordinal);
+    int firstAssignmentIndex = methodSource.IndexOf("question.SelectedOption = option", StringComparison.Ordinal);
+    int lastAssignmentIndex = methodSource.LastIndexOf("question.SelectedOption = option", StringComparison.Ordinal);
     int catchIndex = methodSource.IndexOf("catch", StringComparison.Ordinal);
+    int catchCacheSaveIndex = methodSource.IndexOf("if (LocalAnswerCache.SaveAnswer(", catchIndex, StringComparison.Ordinal);
+    int successBlockIndex = methodSource.IndexOf("if (saved)", StringComparison.Ordinal);
+    int fallbackCacheSaveIndex = methodSource.IndexOf("if (LocalAnswerCache.SaveAnswer(", successBlockIndex, StringComparison.Ordinal);
     int returnedFalseStatusIndex = methodSource.LastIndexOf("UpdateSaveStatus(false)", StringComparison.Ordinal);
 
     AssertTrue(saveCallIndex >= 0, "SaveSelectedAnswer must persist through SaveStudentExamAnswer");
-    AssertTrue(successBlockIndex >= 0, "SaveSelectedAnswer must keep the session mutation in the saved-only branch");
-    AssertTrue(assignmentIndex > saveCallIndex, "SelectedOption must not be mutated before the DB save succeeds");
-    AssertTrue(assignmentIndex > successBlockIndex, "SelectedOption must be assigned only inside the saved-only branch");
     AssertTrue(catchIndex > saveCallIndex, "SaveSelectedAnswer must catch DB save exceptions near the save path");
+    AssertTrue(catchCacheSaveIndex > catchIndex, "catch path must attempt LocalAnswerCache.SaveAnswer before mutating SelectedOption");
+    AssertTrue(firstAssignmentIndex > catchCacheSaveIndex, "SelectedOption must not be mutated before DB or offline cache save succeeds");
+    AssertTrue(successBlockIndex > catchIndex, "SaveSelectedAnswer must keep the DB saved branch after try/catch");
+    AssertTrue(fallbackCacheSaveIndex > successBlockIndex, "returned-false DB save path must attempt LocalAnswerCache.SaveAnswer fallback");
     AssertTrue(
-        methodSource.Substring(catchIndex).Contains("UpdateSaveStatus(false)", StringComparison.Ordinal),
-        "exception path must update the inline save status as failed");
+        methodSource.Substring(catchIndex, successBlockIndex - catchIndex).Contains("question.SelectedOption = option", StringComparison.Ordinal),
+        "catch offline-cache success path must update SelectedOption so UI matches cached answer");
     AssertTrue(
-        returnedFalseStatusIndex > assignmentIndex,
-        "returned-false save failures must update the inline save status as failed");
+        methodSource.Substring(catchIndex, successBlockIndex - catchIndex).Contains("UpdateSaveStatus(false)", StringComparison.Ordinal),
+        "exception path must update the inline save status as failed when cache also fails");
+    AssertTrue(
+        returnedFalseStatusIndex > lastAssignmentIndex,
+        "unpersisted save failures must update the inline save status as failed without mutating SelectedOption");
+
+    string syncMethodSource = ExtractMethodSource(source, "private async System.Threading.Tasks.Task SyncOfflineAnswersAsync");
+    AssertTrue(
+        syncMethodSource.Contains("LocalAnswerCache.SyncPendingAnswersAsync", StringComparison.Ordinal) ||
+        syncMethodSource.Contains("LocalAnswerCache.RemoveSyncedAnswer", StringComparison.Ordinal),
+        "SyncOfflineAnswersAsync must remove synced answers atomically instead of overwriting the cache");
 });
 
 Run("fire and forget safe with null owner does not throw synchronously", () =>
@@ -5768,6 +5868,7 @@ Run("student sidebar exposes chat unread badge", RunSidebarChatBadgeSourceTests)
 Run("student dashboard loads and reloads chat unread badge", RunStudentDashboardChatBadgeSourceTests);
 Run("course chat panel advances read watermark after refresh", RunStudentChatPageReadWatermarkSourceTests);
 Run("course management and security requirements", RunCourseManagementAndSecurityTests);
+Run("api monitor receiver reassembles fragmented websocket frames", RunApiMonitorReceiverFragmentationTestsAsync);
 TestRunner.PrintSummary();
 
 Console.WriteLine(Environment.ExitCode == 0 ? "Feature tests passed." : "Feature tests failed.");
@@ -5857,6 +5958,43 @@ static void RunCourseManagementAndSecurityTests()
     AssertTrue(cih.Contains("ResolveLocalFilePath"), "ChatImageHelper must support resolving local paths");
     AssertTrue(cil.Contains("ResolveLocalFilePath"), "ChatImageLoader must resolve image path");
     AssertTrue(cb.Contains("ResolveLocalFilePath"), "ChatBubbleControl must resolve preview image path");
+}
+
+static async Task RunApiMonitorReceiverFragmentationTestsAsync()
+{
+    byte[] sampleJpeg1 = new byte[] { 0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0xFF, 0xD9 };
+    byte[] sampleJpeg2 = new byte[] { 0xFF, 0xD8, 0x01, 0x02, 0x03, 0x04, 0xFF, 0xD9 };
+    byte[] packet1 = ScreenStreamPacketAssembler.BuildPacket(0, examId: 12, studentId: 201, attemptId: 901, unixMillis: 1700000001000L, sampleJpeg1);
+    byte[] packet2 = ScreenStreamPacketAssembler.BuildPacket(1, examId: 12, studentId: 202, attemptId: 902, unixMillis: 1700000002000L, sampleJpeg2);
+
+    var socket = new FakeApiMonitorWebSocket();
+    // Message 1: header split (20 bytes + 10 bytes) + JPEG payload
+    socket.EnqueueFragment(packet1[..20], endOfMessage: false);
+    socket.EnqueueFragment(packet1[20..30], endOfMessage: false);
+    socket.EnqueueFragment(packet1[30..], endOfMessage: true);
+    // Message 2: full header + partial JPEG, then remaining JPEG
+    socket.EnqueueFragment(packet2[..34], endOfMessage: false);
+    socket.EnqueueFragment(packet2[34..], endOfMessage: true);
+    socket.EnqueueClose();
+
+    using var receiver = new ApiMonitorReceiver();
+    var frames = new List<ScreenFrameReceivedEventArgs>();
+    receiver.FrameReceived += (_, args) => frames.Add(args);
+
+    await receiver.ReceiveMessagesAsync(socket, CancellationToken.None);
+
+    AssertEqual(2, frames.Count);
+    AssertEqual(12, frames[0].ExamId);
+    AssertEqual(201, frames[0].StudentId);
+    AssertEqual(901, frames[0].AttemptId);
+    AssertEqual((byte)0, frames[0].FrameType);
+    AssertTrue(frames[0].JpegBytes.SequenceEqual(sampleJpeg1), "First fragmented frame JPEG mismatch");
+
+    AssertEqual(12, frames[1].ExamId);
+    AssertEqual(202, frames[1].StudentId);
+    AssertEqual(902, frames[1].AttemptId);
+    AssertEqual((byte)1, frames[1].FrameType);
+    AssertTrue(frames[1].JpegBytes.SequenceEqual(sampleJpeg2), "Second fragmented frame JPEG mismatch");
 }
 
 static string RepoRoot()
@@ -7985,9 +8123,12 @@ static class TestRunner
     public static void Run(string name, Func<Task> test)
     {
         if (ShouldSkip(name)) return;
+        var previousContext = SynchronizationContext.Current;
         try
         {
-            test().GetAwaiter().GetResult();
+            // Earlier WinForms control tests may install a UI context without a message pump.
+            SynchronizationContext.SetSynchronizationContext(null);
+            test().WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
             _passed++;
             Console.WriteLine($"PASS {name}");
         }
@@ -7997,6 +8138,7 @@ static class TestRunner
             Console.Error.WriteLine($"FAIL {name}: {ex.Message}");
             Environment.ExitCode = 1;
         }
+        finally { SynchronizationContext.SetSynchronizationContext(previousContext); }
     }
 }
 
@@ -8345,4 +8487,56 @@ sealed class TestTeacherGridPage : TeacherGridPageBase
             table.Rows.Add(id++, row);
         return table;
     }
+}
+
+sealed class FakeApiMonitorWebSocket : WebSocket
+{
+    private readonly Queue<(byte[] Bytes, WebSocketMessageType MessageType, bool EndOfMessage)> _frames = new();
+    private WebSocketState _state = WebSocketState.Open;
+
+    public void EnqueueFragment(byte[] bytes, bool endOfMessage, WebSocketMessageType messageType = WebSocketMessageType.Binary)
+        => _frames.Enqueue((bytes.ToArray(), messageType, endOfMessage));
+
+    public void EnqueueClose()
+        => _frames.Enqueue((Array.Empty<byte>(), WebSocketMessageType.Close, true));
+
+    public override WebSocketCloseStatus? CloseStatus => _state == WebSocketState.CloseReceived ? WebSocketCloseStatus.NormalClosure : null;
+    public override string? CloseStatusDescription => null;
+    public override WebSocketState State => _state;
+    public override string? SubProtocol => null;
+    public override void Abort() => _state = WebSocketState.Aborted;
+    public override Task CloseAsync(WebSocketCloseStatus closeStatus, string? statusDescription, CancellationToken cancellationToken)
+    {
+        _state = WebSocketState.Closed;
+        return Task.CompletedTask;
+    }
+    public override Task CloseOutputAsync(WebSocketCloseStatus closeStatus, string? statusDescription, CancellationToken cancellationToken)
+    {
+        _state = WebSocketState.Closed;
+        return Task.CompletedTask;
+    }
+    public override void Dispose() => _state = WebSocketState.Closed;
+
+    public override Task<WebSocketReceiveResult> ReceiveAsync(ArraySegment<byte> buffer, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (_frames.Count == 0)
+        {
+            _state = WebSocketState.CloseReceived;
+            return Task.FromResult(new WebSocketReceiveResult(0, WebSocketMessageType.Close, true, WebSocketCloseStatus.NormalClosure, string.Empty));
+        }
+
+        var (bytes, messageType, endOfMessage) = _frames.Dequeue();
+        if (messageType == WebSocketMessageType.Close)
+        {
+            _state = WebSocketState.CloseReceived;
+            return Task.FromResult(new WebSocketReceiveResult(0, WebSocketMessageType.Close, true, WebSocketCloseStatus.NormalClosure, string.Empty));
+        }
+
+        Buffer.BlockCopy(bytes, 0, buffer.Array!, buffer.Offset, bytes.Length);
+        return Task.FromResult(new WebSocketReceiveResult(bytes.Length, messageType, endOfMessage));
+    }
+
+    public override Task SendAsync(ArraySegment<byte> buffer, WebSocketMessageType messageType, bool endOfMessage, CancellationToken cancellationToken)
+        => Task.CompletedTask;
 }

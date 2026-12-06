@@ -32,9 +32,10 @@ namespace CourseGuard.Frontend.Forms.Student
         private bool _connectionLostViolationRecorded;
         private bool _autoSubmitTriggered;
         private bool _isShowingSubmitConfirmation;
+        private bool _resourcesCleanedUp;
         private Label _progressLabel = null!;
         private Label _saveStatusLabel = null!;
-        
+
         // Resilience & Offline Recovery Fields
         private int _syncCounter;
         private bool _isSyncingCache;
@@ -56,7 +57,7 @@ namespace CourseGuard.Frontend.Forms.Student
             ApplyAcademicExamTheme();
             WireEvents();
             RoundedButtonHelper.Apply(10, btnSubmit, btnPrev, btnNext);
-            
+
             this.WindowState = FormWindowState.Maximized;
             this.TopMost = true;
             this.MinimizeBox = false;
@@ -84,9 +85,36 @@ namespace CourseGuard.Frontend.Forms.Student
             HandleViolationAsync("KEY_PRESS", "RECORDED_AUTOMATICALLY").FireAndForgetSafe(this);
         }
 
+        private bool ShouldIgnoreDeactivateViolation()
+        {
+            return _submitted
+                || _autoSubmitTriggered
+                || _isShowingSubmitConfirmation
+                || _allowCloseWithoutSubmit
+                || (_pnlLock != null && _pnlLock.Visible);
+        }
+
+        private DialogResult ShowExamDialog(
+            string message,
+            string title = "Thông báo",
+            MessageBoxButtons buttons = MessageBoxButtons.OK,
+            MessageBoxIcon icon = MessageBoxIcon.Information)
+        {
+            bool previous = _isShowingSubmitConfirmation;
+            _isShowingSubmitConfirmation = true;
+            try
+            {
+                return MetaTheme.ShowModernDialog(this, message, title, buttons, icon);
+            }
+            finally
+            {
+                _isShowingSubmitConfirmation = previous;
+            }
+        }
+
         private void DoExamForm_Deactivate(object? sender, EventArgs e)
         {
-            if (_submitted || _autoSubmitTriggered || _isShowingSubmitConfirmation)
+            if (ShouldIgnoreDeactivateViolation())
                 return;
 
             if (this.IsDisposed || !this.IsHandleCreated)
@@ -160,7 +188,7 @@ namespace CourseGuard.Frontend.Forms.Student
             btnSubmit.Click += (_, _) => SubmitExam(confirm: true);
             btnPrev.Click += (_, _) => MoveQuestion(-1);
             btnNext.Click += (_, _) => MoveQuestion(1);
-            chkMark.CheckedChanged += (_, _) => 
+            chkMark.CheckedChanged += (_, _) =>
             {
                 if (_session != null && !_loadingQuestion)
                 {
@@ -177,6 +205,7 @@ namespace CourseGuard.Frontend.Forms.Student
             _timer.Tick += (_, _) => UpdateTimerText();
             _antiCheatTimer.Interval = 1000;
             _antiCheatTimer.Tick += AntiCheatTimer_Tick;
+            _antiCheatTimer.Start();
         }
 
         private void LoadExamSession()
@@ -227,6 +256,7 @@ namespace CourseGuard.Frontend.Forms.Student
                 return;
             }
 
+            int restoredFromCache = LocalAnswerCache.ApplyCachedAnswersToSession(_session);
             lblExamName.Text = _session.ExamTitle;
             Text = $"Làm bài - {_session.ExamTitle}";
             BuildQuestionButtons();
@@ -236,12 +266,17 @@ namespace CourseGuard.Frontend.Forms.Student
             // _antiCheatTimer.Start();
             StartScreenMonitoring();
             UpdateProgressSummary();
+            if (restoredFromCache > 0)
+            {
+                UpdateSaveStatus(false, offline: true);
+                SyncOfflineAnswersAsync().FireAndForgetSafe(this);
+            }
         }
 
         private void ShowErrorAndClose(string message)
         {
-            MetaTheme.ShowModernDialog(this, message, "Thông báo");
             _allowCloseWithoutSubmit = true;
+            ShowExamDialog(message, "Thông báo");
             Close();
         }
 
@@ -333,8 +368,7 @@ namespace CourseGuard.Frontend.Forms.Student
                 if (IsDisposed || _submitted)
                     return;
 
-                MetaTheme.ShowModernDialog(
-                    this,
+                ShowExamDialog(
                     $"Ban da dat nguong {maxViolations} vi pham. He thong se tu dong nop bai.",
                     "Tu dong nop bai",
                     MessageBoxButtons.OK,
@@ -538,23 +572,48 @@ namespace CourseGuard.Frontend.Forms.Student
                 return;
 
             StudentExamTakingQuestionModel question = _session.Questions[_currentIndex];
+            int studentId = UserSessionContext.CurrentUserId ?? 0;
             bool saved = false;
             try
             {
-                saved = _dbContext.SaveStudentExamAnswer(UserSessionContext.CurrentUserId ?? 0, _session.AttemptId, question.Id, option);
+                saved = LocalAnswerCache.SaveOnlineAnswer(
+                    studentId,
+                    _session.AttemptId,
+                    question.Id,
+                    option,
+                    () => _dbContext.SaveStudentExamAnswer(studentId, _session.AttemptId, question.Id, option));
             }
             catch (Exception)
             {
+                if (LocalAnswerCache.SaveAnswer(studentId, _session.AttemptId, question.Id, option))
+                {
+                    question.SelectedOption = option;
+                    UpdateQuestionButtons();
+                    UpdateProgressSummary();
+                    UpdateSaveStatus(false, offline: true);
+                    return;
+                }
+
                 UpdateSaveStatus(false);
                 return;
             }
 
             if (saved)
             {
+                LocalAnswerCache.RecordOnlineAnswerSaved(studentId, _session.AttemptId, question.Id, option);
                 question.SelectedOption = option;
                 UpdateQuestionButtons();
                 UpdateProgressSummary();
                 UpdateSaveStatus(true);
+                return;
+            }
+
+            if (LocalAnswerCache.SaveAnswer(studentId, _session.AttemptId, question.Id, option))
+            {
+                question.SelectedOption = option;
+                UpdateQuestionButtons();
+                UpdateProgressSummary();
+                UpdateSaveStatus(false, offline: true);
                 return;
             }
 
@@ -593,12 +652,14 @@ namespace CourseGuard.Frontend.Forms.Student
             if (_session == null || _submitted)
                 return;
 
-            // Check for unsynced offline answers
+            // Attempt an immediate flush before checking for unsynced offline answers
+            // so auto-submit (timeout / violation threshold) succeeds once connectivity returns.
+            TryFlushOfflineAnswersForSubmit();
+
             var cached = LocalAnswerCache.LoadAll(_session.AttemptId);
             if (cached.Count > 0)
             {
-                MetaTheme.ShowModernDialog(
-                    this,
+                ShowExamDialog(
                     $"Hệ thống phát hiện còn {cached.Count} câu hỏi chưa được đồng bộ lên máy chủ do lỗi mạng. Vui lòng kiểm tra lại kết nối mạng của bạn để hệ thống tự động đồng bộ trước khi nộp bài.",
                     "Lỗi nộp bài",
                     MessageBoxButtons.OK,
@@ -612,9 +673,7 @@ namespace CourseGuard.Frontend.Forms.Student
                 int markedCount = _session.Questions.Count(q => q.IsMarkedForReview);
                 string message = ExamProgressPresenter.BuildSubmitConfirmMessage(unansweredCount, markedCount);
 
-                _isShowingSubmitConfirmation = true;
-                DialogResult res = MetaTheme.ShowModernDialog(this, message, "Xác nhận", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-                _isShowingSubmitConfirmation = false;
+                DialogResult res = ShowExamDialog(message, "Xác nhận", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
                 if (res != DialogResult.Yes)
                     return;
             }
@@ -628,11 +687,12 @@ namespace CourseGuard.Frontend.Forms.Student
                 StudentExamSubmitResultModel result = _dbContext.SubmitStudentExamAttempt(UserSessionContext.CurrentUserId ?? 0, _session.AttemptId);
                 if (!result.Success)
                 {
-                    MetaTheme.ShowModernDialog(this, result.Message, "Thông báo");
+                    ShowExamDialog(result.Message, "Thông báo");
                     return;
                 }
 
                 _submitted = true;
+                LocalAnswerCache.Clear(_session.AttemptId);
                 int? userId = UserSessionContext.CurrentUserId > 0 ? UserSessionContext.CurrentUserId : null;
                 string username = UserSessionContext.CurrentUsername ?? "không xác định";
                 System.Threading.Tasks.Task.Run(() =>
@@ -643,7 +703,7 @@ namespace CourseGuard.Frontend.Forms.Student
                     }
                     catch { }
                 }).FireAndForgetSafe(this);
-                MetaTheme.ShowModernDialog(this, $"Đã nộp bài. Điểm của bạn: {result.Score:0.##}/10", "Hoàn tất");
+                ShowExamDialog($"Đã nộp bài. Điểm của bạn: {result.Score:0.##}/10", "Hoàn tất");
                 Close();
             }
             finally
@@ -654,6 +714,19 @@ namespace CourseGuard.Frontend.Forms.Student
                     btnSubmit.Text = previousSubmitText;
                 }
             }
+        }
+
+        private void TryFlushOfflineAnswersForSubmit()
+        {
+            if (_session == null)
+                return;
+
+            LocalAnswerCache.SyncPendingAnswersAsync(
+                _session.AttemptId,
+                cached => System.Threading.Tasks.Task.FromResult(
+                    _dbContext.SaveStudentExamAnswer(cached.StudentId, cached.AttemptId, cached.QuestionId, cached.SelectedOption)))
+                .GetAwaiter()
+                .GetResult();
         }
 
         private void UpdateTimerText()
@@ -670,7 +743,7 @@ namespace CourseGuard.Frontend.Forms.Student
             {
                 _timer.Stop();
                 lblTimer.Text = "00:00";
-                MetaTheme.ShowModernDialog(this, "Đã hết thời gian làm bài. Hệ thống sẽ tự động nộp bài.", "Hết giờ", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                ShowExamDialog("Đã hết thời gian làm bài. Hệ thống sẽ tự động nộp bài.", "Hết giờ", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 SubmitExam(confirm: false);
                 return;
             }
@@ -689,7 +762,7 @@ namespace CourseGuard.Frontend.Forms.Student
 
                 var question = _session.Questions[i];
                 bool answered = !string.IsNullOrWhiteSpace(question.SelectedOption);
-                
+
                 if (i == _currentIndex)
                 {
                     button.BackColor = AcademicTheme.Primary;
@@ -732,20 +805,12 @@ namespace CourseGuard.Frontend.Forms.Student
                 e.Cancel = true;
                 _screenStreamClient?.SendWarning();
                 HandleViolationAsync("EXAM_CLOSE_ATTEMPT", "RECORDED_AUTOMATICALLY").FireAndForgetSafe(this);
-                MetaTheme.ShowModernDialog(this, "Không thể tắt hoặc thu nhỏ tab kiểm tra khi đang làm bài. Vui lòng nộp bài để kết thúc phiên thi.", "Đang làm bài", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                ShowExamDialog("Không thể tắt hoặc thu nhỏ tab kiểm tra khi đang làm bài. Vui lòng nộp bài để kết thúc phiên thi.", "Đang làm bài", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 RestoreExamFocus();
                 return;
             }
 
-            LowLevelKeyboardHook.Unhook();
-            LowLevelKeyboardHook.OnCheatKeyPressed -= LowLevelKeyboardHook_OnCheatKeyPressed;
-            
-            _timer.Stop();
-            _antiCheatTimer.Stop();
-            _monitoringCts.Cancel();
-            if (_screenStreamClient != null)
-                _screenStreamClient.ConnectionLostThresholdReached -= HandleMonitoringConnectionLost;
-            _screenStreamClient?.Dispose();
+            CleanupExamResources();
             int? userId = UserSessionContext.CurrentUserId > 0 ? UserSessionContext.CurrentUserId : null;
             string username = UserSessionContext.CurrentUsername ?? "không xác định";
             System.Threading.Tasks.Task.Run(() =>
@@ -758,9 +823,36 @@ namespace CourseGuard.Frontend.Forms.Student
             }).FireAndForgetSafe(this);
         }
 
+        private void CleanupExamResources()
+        {
+            if (_resourcesCleanedUp)
+                return;
+
+            _resourcesCleanedUp = true;
+            LowLevelKeyboardHook.Unhook();
+            LowLevelKeyboardHook.OnCheatKeyPressed -= LowLevelKeyboardHook_OnCheatKeyPressed;
+
+            _timer.Stop();
+            _antiCheatTimer.Stop();
+            try
+            {
+                _monitoringCts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+
+            if (_screenStreamClient != null)
+            {
+                _screenStreamClient.ConnectionLostThresholdReached -= HandleMonitoringConnectionLost;
+                _screenStreamClient.Dispose();
+                _screenStreamClient = null;
+            }
+        }
+
         private void AntiCheatTimer_Tick(object? sender, EventArgs e)
         {
-            if (_submitted || _autoSubmitTriggered)
+            if (_submitted || _autoSubmitTriggered || _allowCloseWithoutSubmit)
                 return;
 
             // Retry offline answers every five timer ticks.
@@ -777,41 +869,20 @@ namespace CourseGuard.Frontend.Forms.Student
             if (_session == null || _isSyncingCache)
                 return;
 
-            var cachedAnswers = LocalAnswerCache.LoadAll(_session.AttemptId);
-            if (cachedAnswers.Count == 0)
+            int attemptId = _session.AttemptId;
+            if (LocalAnswerCache.LoadAll(attemptId).Count == 0)
                 return;
 
             _isSyncingCache = true;
             try
             {
-                foreach (var cached in cachedAnswers.ToList())
-                {
-                    bool synced = await System.Threading.Tasks.Task.Run(() =>
-                    {
-                        try
-                        {
-                            return _dbContext.SaveStudentExamAnswer(cached.StudentId, cached.AttemptId, cached.QuestionId, cached.SelectedOption);
-                        }
-                        catch
-                        {
-                            return false;
-                        }
-                    });
+                bool allSynced = await LocalAnswerCache.SyncPendingAnswersAsync(
+                    attemptId,
+                    cached => System.Threading.Tasks.Task.Run(() =>
+                        _dbContext.SaveStudentExamAnswer(cached.StudentId, cached.AttemptId, cached.QuestionId, cached.SelectedOption)));
 
-                    if (synced)
-                    {
-                        cachedAnswers.Remove(cached);
-                    }
-                    else
-                    {
-                        break;
-                    }
-                }
-
-                if (cachedAnswers.Count == 0)
+                if (allSynced)
                 {
-                    LocalAnswerCache.Clear(_session.AttemptId);
-                    
                     void ResetSaveStatusSuccess()
                     {
                         if (_saveStatusLabel != null && !_saveStatusLabel.IsDisposed)
@@ -821,14 +892,12 @@ namespace CourseGuard.Frontend.Forms.Student
                         }
                     }
 
+                    if (IsDisposed)
+                        return;
                     if (InvokeRequired)
                         BeginInvoke(new MethodInvoker(ResetSaveStatusSuccess));
                     else
                         ResetSaveStatusSuccess();
-                }
-                else
-                {
-                    LocalAnswerCache.SaveAll(_session.AttemptId, cachedAnswers);
                 }
             }
             finally
@@ -854,7 +923,7 @@ namespace CourseGuard.Frontend.Forms.Student
             };
             innerContainer.Left = (this.ClientSize.Width - innerContainer.Width) / 2;
             innerContainer.Top = (this.ClientSize.Height - innerContainer.Height) / 2;
-            
+
             this.Resize += (s, e) =>
             {
                 if (_pnlLock != null && innerContainer != null && !innerContainer.IsDisposed)
@@ -959,7 +1028,7 @@ namespace CourseGuard.Frontend.Forms.Student
             if (OtpRecoveryService.VerifyOtp(studentId, _session.AttemptId, otp))
             {
                 _connectionLostViolationRecorded = false;
-                
+
                 if (_pnlLock != null)
                 {
                     _pnlLock.Visible = false;
@@ -967,16 +1036,21 @@ namespace CourseGuard.Frontend.Forms.Student
 
                 try
                 {
-                    _screenStreamClient?.Dispose();
+                    if (_screenStreamClient != null)
+                    {
+                        _screenStreamClient.ConnectionLostThresholdReached -= HandleMonitoringConnectionLost;
+                        _screenStreamClient.Dispose();
+                        _screenStreamClient = null;
+                    }
                 }
                 catch { }
                 StartScreenMonitoring();
 
-                MetaTheme.ShowModernDialog(this, "Mở khóa thành công! Bạn có thể tiếp tục làm bài thi.", "Khôi phục bài thi", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                ShowExamDialog("Mở khóa thành công! Bạn có thể tiếp tục làm bài thi.", "Khôi phục bài thi", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             else
             {
-                MetaTheme.ShowModernDialog(this, "Mã OTP khôi phục không chính xác. Vui lòng liên hệ giáo viên để lấy mã đúng.", "Lỗi xác thực", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                ShowExamDialog("Mã OTP khôi phục không chính xác. Vui lòng liên hệ giáo viên để lấy mã đúng.", "Lỗi xác thực", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 
@@ -991,11 +1065,14 @@ namespace CourseGuard.Frontend.Forms.Student
             try
             {
                 int studentId = UserSessionContext.CurrentUserId ?? 0;
-                
+
                 var studentUser = await System.Threading.Tasks.Task.Run(() => _dbContext.GetUserById(studentId));
+                if (IsDisposed || _submitted)
+                    return;
+
                 if (studentUser == null || string.IsNullOrWhiteSpace(studentUser.Email))
                 {
-                    MetaTheme.ShowModernDialog(this, "Không tìm thấy thông tin email đăng ký của tài khoản. Vui lòng gọi trực tiếp giáo viên coi thi.", "Lỗi gửi thư", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    ShowExamDialog("Không tìm thấy thông tin email đăng ký của tài khoản. Vui lòng gọi trực tiếp giáo viên coi thi.", "Lỗi gửi thư", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
 
@@ -1008,24 +1085,32 @@ namespace CourseGuard.Frontend.Forms.Student
 
                 var emailService = new SmtpEmailService();
                 var result = await emailService.SendEmailAsync(studentUser.Email, "[CourseGuard] Mã OTP khôi phục bài thi", emailBody);
+                if (IsDisposed || _submitted)
+                    return;
 
                 if (result.Success)
                 {
-                    MetaTheme.ShowModernDialog(this, $"Mã OTP khôi phục đã được gửi tới email: {studentUser.Email}. Vui lòng kiểm tra hộp thư điện tử.", "Gửi thành công", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    ShowExamDialog($"Mã OTP khôi phục đã được gửi tới email: {studentUser.Email}. Vui lòng kiểm tra hộp thư điện tử.", "Gửi thành công", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 }
                 else
                 {
-                    MetaTheme.ShowModernDialog(this, $"Gửi email thất bại: {result.ErrorMessage}. Vui lòng gọi trực tiếp giáo viên.", "Lỗi gửi thư", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    ShowExamDialog($"Gửi email thất bại: {result.ErrorMessage}. Vui lòng gọi trực tiếp giáo viên.", "Lỗi gửi thư", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
             }
             catch (Exception ex)
             {
-                MetaTheme.ShowModernDialog(this, $"Không thể kết nối để gửi email: {ex.Message}. Vui lòng liên hệ giáo viên trực tiếp.", "Lỗi kết nối", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                if (!IsDisposed && !_submitted)
+                {
+                    ShowExamDialog($"Không thể kết nối để gửi email: {ex.Message}. Vui lòng liên hệ giáo viên trực tiếp.", "Lỗi kết nối", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
             }
             finally
             {
-                _btnRequestOtpEmail.Enabled = true;
-                _btnRequestOtpEmail.Text = "Gửi OTP qua Email";
+                if (!IsDisposed && !_btnRequestOtpEmail.IsDisposed)
+                {
+                    _btnRequestOtpEmail.Enabled = true;
+                    _btnRequestOtpEmail.Text = "Gửi OTP qua Email";
+                }
             }
         }
     }

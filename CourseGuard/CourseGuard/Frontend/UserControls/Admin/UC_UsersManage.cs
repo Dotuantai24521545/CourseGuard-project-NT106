@@ -5,14 +5,15 @@
  * Vai trò: Màn hình quản lý người dùng (CRUD). Hiển thị danh sách, thêm/xóa/sửa user.
  * Phụ thuộc: UserService.
  */
-using System;
-using System.Data; // Keep for rare cases, but mostly replaced
-using System.Windows.Forms;
+using CourseGuard.Backend.Controllers;
+using CourseGuard.Backend.Data;
 // Remove SqlClient
 using CourseGuard.Backend.Models;
 using CourseGuard.Backend.Security;
-using CourseGuard.Backend.Data;
 using CourseGuard.Frontend.Theme;
+using System;
+using System.Data; // Keep for rare cases, but mostly replaced
+using System.Windows.Forms;
 
 namespace CourseGuard.Frontend.UserControls.Admin
 {
@@ -170,16 +171,38 @@ namespace CourseGuard.Frontend.UserControls.Admin
 
         private async void LoadData()
         {
+            await LoadDataAsync();
+        }
+
+        private async Task LoadDataAsync()
+        {
+            if (this.InvokeRequired)
+            {
+                await (Task)this.Invoke(new Func<Task>(LoadDataAsync));
+                return;
+            }
+
+            // Đọc toàn bộ giá trị bộ lọc trên luồng UI trước khi await I/O
+            string usernameFilter = txt_Username.Text.Trim();
+            string fullNameFilter = txt_FullName.Text.Trim();
+            string emailFilter = txt_Email.Text.Trim();
             string status = cb_StatusFilter.SelectedItem?.ToString() ?? "ALL";
-            string role = (cb_roleID.SelectedItem == null || cb_roleID.Text == "Select Role") ? "ALL" : cb_roleID.Text.ToUpper();
+            string role = (cb_roleID.SelectedItem == null || cb_roleID.Text == "Select Role")
+                ? "ALL"
+                : cb_roleID.Text.ToUpper();
 
             this.ShowSkeleton(SkeletonType.FormWithTable);
             try
             {
-                var users = await Task.Run(() => _userService.SearchUsers(status, role));
-                dataGridView1.DataSource = users;
-                
-                // Hide Password Hash if present in grid?
+                var list = await _userService.SearchUsersAsync(
+                    usernameFilter,
+                    fullNameFilter,
+                    emailFilter,
+                    status,
+                    role);
+
+                dataGridView1.DataSource = list;
+
                 if (dataGridView1.Columns.Contains("PasswordHash"))
                 {
                     DataGridViewColumn? passwordColumn = dataGridView1.Columns["PasswordHash"];
@@ -231,7 +254,7 @@ namespace CourseGuard.Frontend.UserControls.Admin
                 {
                     CourseGuard.Frontend.Theme.MetaTheme.ShowModernDialog("Thêm user thành công.");
                     ClearForm();
-                    LoadData();
+                    await LoadDataAsync();
                 }
                 else
                 {
@@ -270,7 +293,7 @@ namespace CourseGuard.Frontend.UserControls.Admin
                                 if (success)
                                 {
                                     CourseGuard.Frontend.Theme.MetaTheme.ShowModernDialog("Xóa thành công!");
-                                    LoadData(); 
+                                    await LoadDataAsync();
                                 }
                                 else
                                 {
@@ -341,13 +364,13 @@ namespace CourseGuard.Frontend.UserControls.Admin
                             this.ShowSkeleton(SkeletonType.FormWithTable);
                             try
                             {
-                                bool success = await Task.Run(() => _userService.ApproveUserRequest(userId, action));
+                                bool success = await _userService.ApproveUserRequestAsync(userId, action);
                                 if (success)
                                 {
                                     CourseGuard.Frontend.Theme.MetaTheme.ShowModernDialog(action == "RESET"
                                         ? "Đã gửi mật khẩu tạm thời qua email cho user."
                                         : "Thực hiện thành công!");
-                                    LoadData();
+                                    await LoadDataAsync();
                                 }
                                 else
                                 {

@@ -59,7 +59,7 @@ namespace CourseGuard.Frontend.UserControls.Classroom
             AppEnvironment.LoadDotEnvIfExists();
 
             string htmlPath = ResolveClassroomHtmlPath();
-            string configScript = BuildConfigInjectionScript();
+            string configScript = BuildConfigInjectionScript(await LoadServerIceServersAsync());
 
             string userDataFolder = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -80,9 +80,30 @@ namespace CourseGuard.Frontend.UserControls.Classroom
             _webView.CoreWebView2.Settings.AreDevToolsEnabled = false;
             _webView.CoreWebView2.Settings.IsStatusBarEnabled = false;
             _webView.CoreWebView2.Settings.IsZoomControlEnabled = false;
-            _webView.CoreWebView2.WebMessageReceived += (_, args) =>
+            _webView.CoreWebView2.WebMessageReceived += async (_, args) =>
             {
                 string json = args.WebMessageAsJson;
+                if(CourseGuard.Backend.Services.ServerApiClient.Enabled)
+                {
+                    try
+                    {
+                        using var request=JsonDocument.Parse(json);
+                        if(request.RootElement.TryGetProperty("type",out var type)&&type.GetString()=="request-classroom-ticket")
+                        {
+                            var source=new Uri(args.Source);
+                            if(!source.IsFile||!string.Equals(Path.GetFullPath(source.LocalPath),Path.GetFullPath(htmlPath),StringComparison.OrdinalIgnoreCase))return;
+                            var requestId=request.RootElement.GetProperty("requestId").GetString();
+                            try
+                            {
+                                var result=await CourseGuard.Backend.Services.ServerApiClient.PostAsync<JsonElement>($"api/classroom/{_options.SessionId}/ticket",new {});
+                                _webView.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new {type="classroom-ticket",requestId,ticket=result.GetProperty("ticket").GetString()}));
+                            }
+                            catch(Exception){_webView.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new {type="classroom-ticket",requestId,error="Không được phép kết nối lớp học hoặc phiên đã hết hạn."}));}
+                            return;
+                        }
+                    }
+                    catch(JsonException){return;}
+                }
                 WebMessageReceived?.Invoke(this, json);
                 TryRaiseWebRtcStateChanged(json);
             };
@@ -310,16 +331,45 @@ namespace CourseGuard.Frontend.UserControls.Classroom
                 outputCandidate);
         }
 
-        private string BuildConfigInjectionScript()
+        /// <summary>
+        /// In API mode the server owns STUN/TURN settings (GET api/classroom/{sessionId}/ice-servers),
+        /// checking session access and issuing time-limited TURN credentials when configured.
+        /// Falls back to the local env when unavailable.
+        /// </summary>
+        private async Task<object[]?> LoadServerIceServersAsync()
         {
+            if (!CourseGuard.Backend.Services.ServerApiClient.Enabled || _options.SessionId <= 0)
+                return null;
+
+            try
+            {
+                using var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(10));
+                var servers = await CourseGuard.Backend.Services.ServerApiClient.GetAsync<JsonElement>(
+                    $"api/classroom/{_options.SessionId}/ice-servers",
+                    timeout.Token);
+                if (servers.ValueKind != JsonValueKind.Array || servers.GetArrayLength() == 0)
+                    return null;
+                return servers.EnumerateArray().Select(server => (object)server.Clone()).ToArray();
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                System.Diagnostics.Debug.WriteLine($"Classroom ICE config fallback: {ex.Message}");
+                return null;
+            }
+        }
+
+        private string BuildConfigInjectionScript(object[]? serverIceServers)
+        {
+            bool apiMode=CourseGuard.Backend.Services.ServerApiClient.Enabled;
             var config = new
             {
-                supabaseUrl = AppEnvironment.GetOptional("SUPABASE_URL") ?? string.Empty,
-                supabaseAnonKey = AppEnvironment.GetOptional("SUPABASE_ANON_KEY") ?? string.Empty,
-                signalingMode = AppEnvironment.GetOptional("WEBRTC_SIGNALING_MODE") ?? "table",
-                relayWsUrl = AppEnvironment.GetOptional("RELAY_WS_URL") ?? string.Empty,
+                apiMode,
+                supabaseUrl = apiMode?"":AppEnvironment.GetOptional("SUPABASE_URL") ?? string.Empty,
+                supabaseAnonKey = apiMode?"":AppEnvironment.GetOptional("SUPABASE_ANON_KEY") ?? string.Empty,
+                signalingMode = apiMode?"relay":AppEnvironment.GetOptional("WEBRTC_SIGNALING_MODE") ?? "table",
+                relayWsUrl = apiMode?CourseGuard.Backend.Services.ServerApiClient.ClassroomRelayUrl:AppEnvironment.GetOptional("RELAY_WS_URL") ?? string.Empty,
                 stunUrls = AppEnvironment.GetOptional("WEBRTC_STUN_URLS") ?? "stun:stun.l.google.com:19302",
-                iceServers = BuildIceServers(),
+                iceServers = serverIceServers ?? BuildIceServers(),
                 sessionId = _options.SessionId,
                 roomId = _options.RoomId,
                 userId = _options.UserId,

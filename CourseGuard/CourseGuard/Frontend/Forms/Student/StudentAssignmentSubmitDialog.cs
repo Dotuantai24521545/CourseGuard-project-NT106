@@ -510,23 +510,37 @@ namespace CourseGuard.Frontend.Forms.Student
                     _submitStatus.Text = "Đã nộp bài thành công.";
 
                     // Update in-app notification
-                    var notifRepo = new NotificationRepository();
-                    notifRepo.Create(
-                        userId: _studentId,
-                        title: "Nộp bài thành công",
-                        content: $"Bạn đã nộp bài làm cho '{_assignment.Title}'.",
-                        category: WorkflowConstants.NotificationCategory.Assignment,
-                        notificationType: WorkflowConstants.NotificationType.Informational,
-                        sourceType: "ASSIGNMENT",
-                        sourceId: _assignment.AssignmentId
-                    );
+                    if (!CourseGuard.Backend.Services.ServerApiClient.Enabled)
+                    {
+                        var notifRepo = new NotificationRepository();
+                        notifRepo.Create(
+                            userId: _studentId,
+                            title: "Nộp bài thành công",
+                            content: $"Bạn đã nộp bài làm cho '{_assignment.Title}'.",
+                            category: WorkflowConstants.NotificationCategory.Assignment,
+                            notificationType: WorkflowConstants.NotificationType.Informational,
+                            sourceType: "ASSIGNMENT",
+                            sourceId: _assignment.AssignmentId
+                        );
 
-                    // Get student email via DB or session, fallback to generic
-                    string studentEmail = UserSessionContext.CurrentUsername + "@student.edu.vn";
-                    string assignmentTitle = _assignment.Title;
+                        // Get student email via DB or session, fallback to generic
+                        string studentEmail = UserSessionContext.CurrentUsername + "@student.edu.vn";
+                        string assignmentTitle = _assignment.Title;
 
-                    string emailBody = $"Chào bạn,\n\nBạn đã nộp bài làm thành công cho bài tập '{assignmentTitle}'.\n\nTrân trọng,\nCourseGuard";
-                    EmailQueueService.QueueEmail(studentEmail, "Xác nhận nộp bài tập: " + assignmentTitle, emailBody);
+                        string emailBody = $"Chào bạn,\n\nBạn đã nộp bài làm thành công cho bài tập '{assignmentTitle}'.\n\nTrân trọng,\nCourseGuard";
+                        var emailResult = await EmailQueueService.QueueEmail(studentEmail, "Xác nhận nộp bài tập: " + assignmentTitle, emailBody);
+                        if (!emailResult.Success)
+                        {
+                            MetaTheme.ShowModernDialog(
+                                "Nộp bài thành công, nhưng chưa gửi được email xác nhận: " + emailResult.ErrorMessage,
+                                "Thông báo",
+                                MessageBoxButtons.OK,
+                                MessageBoxIcon.Warning);
+                            this.DialogResult = DialogResult.OK;
+                            this.Close();
+                            return;
+                        }
+                    }
 
                     MetaTheme.ShowModernDialog("Nộp bài thành công!", "Thông báo", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     this.DialogResult = DialogResult.OK;
