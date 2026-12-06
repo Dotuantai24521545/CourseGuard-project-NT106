@@ -98,7 +98,7 @@ Thủ công trên hai máy — chạy cùng một máy không chứng minh NAT/T
 | C1 | Giáo viên và học viên gửi tin xen kẽ nhanh | Hai bên thấy đủ, đúng thứ tự, không trùng |
 | C2 | Học viên chuyển khóa học khi đang tải | Tin của khóa cũ không hiện trong khóa mới |
 | C3 | Gửi PDF 4 MB; gửi tệp 6 MB; gửi `.exe` đổi tên `.pdf` | Tải xuống đúng nội dung; hai trường hợp sau báo lỗi rõ ràng |
-| C4 | Gửi nhóm 3 ảnh, tạo/bình chọn/đóng poll | Hiển thị đúng ở máy còn lại trong ~2 giây |
+| C4 | Gửi nhóm 3 ảnh, tạo/bình chọn/đóng poll | Ảnh hiện ở máy còn lại trong ~2 giây; phiếu bầu cập nhật trong ~4 giây (panel chat đọc lại tối đa 5 poll đang mở mỗi 2 lượt làm mới, vì server API không tạo tin "vừa bình chọn"); tạo vote xong danh sách ở cuối; thẻ vote không bị cắt ở cửa sổ chat lớp học |
 | C5 | Rút mạng máy học viên 10 giây rồi cắm lại | Chat tiếp tục, không nhân đôi tin, unread đúng |
 | L1 | Giáo viên mở lớp, học viên vào; bật/tắt camera, mic, chia sẻ màn hình | Hai bên thấy/nghe; trạng thái nút khớp |
 | L2 | Rút mạng học viên < 30 giây | Học viên tự vào lại, video phục hồi |
