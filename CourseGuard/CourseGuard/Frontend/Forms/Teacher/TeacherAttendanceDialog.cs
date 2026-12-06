@@ -160,7 +160,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
             table.Columns.Add("Rời lớp lúc", typeof(string));
             table.Columns.Add("Số lần vào", typeof(int));
             table.Columns.Add("Tổng thời gian", typeof(string));
-            table.Columns.Add($"Hợp lệ (≥ {AttendanceLogModel.ValidMinutes} phút)", typeof(string));
+            table.Columns.Add("Hợp lệ", typeof(string));
 
             foreach (AttendanceLogModel log in logs)
             {
@@ -176,10 +176,25 @@ namespace CourseGuard.Frontend.Forms.Teacher
             }
 
             _bindingSource.DataSource = table;
+            FitColumns();
             bool hasLogs = logs.Count > 0;
             _grid.Visible = hasLogs;
             _emptyLabel.Visible = !hasLogs;
             _emptyLabel.Text = "Chưa có lần điểm danh nào cho buổi học này.";
+        }
+
+        // The name takes the remaining width; every other column is as wide as its longest value
+        // or header, so times like "06/12/2026 21:05" are never cut to "06/12/2026 21:...".
+        private void FitColumns()
+        {
+            _grid.ColumnHeadersDefaultCellStyle.WrapMode = DataGridViewTriState.False;
+            foreach (DataGridViewColumn column in _grid.Columns)
+            {
+                bool isName = column.Index == 0;
+                column.AutoSizeMode = isName ? DataGridViewAutoSizeColumnMode.Fill : DataGridViewAutoSizeColumnMode.AllCells;
+                column.MinimumWidth = isName ? 160 : 60;
+                column.DefaultCellStyle.WrapMode = DataGridViewTriState.False;
+            }
         }
 
         private static string FormatDuration(int minutes)
