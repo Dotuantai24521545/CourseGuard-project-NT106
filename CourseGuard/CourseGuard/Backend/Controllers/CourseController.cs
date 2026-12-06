@@ -97,7 +97,7 @@ namespace CourseGuard.Backend.Controllers
         public string DeleteCourse(int courseId)
         {
 #if !COURSEGUARD_SERVER
-            if (ServerApiClient.Enabled) return ServerApiClient.PostAsync<bool>("api/course/DeleteCourse", new { courseId }).GetAwaiter().GetResult();
+            if (ServerApiClient.Enabled) return ServerApiClient.PostAsync<string>("api/course/DeleteCourse", new { courseId }).GetAwaiter().GetResult();
 #endif
 
             if (!UserSessionContext.IsAdmin())

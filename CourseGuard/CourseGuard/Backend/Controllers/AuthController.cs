@@ -343,7 +343,7 @@ namespace CourseGuard.Backend.Controllers
                 _dbContext.InsertUser(user, passwordHash);
                 var createdUser = _dbContext.GetUserByUsername(user.Username);
                 UserIdentityBloomIndex.RegisterUserIdentity(user.Username, user.Email);
-                _dbContext.LogUserActivity(createdUser?.Id, "SIGNUP", $"Yêu cầu đăng ký mới: {user.Username}", string.Empty);
+                _dbContext.LogUserActivity(createdUser?.Id, "SIGNUP", $"Yêu cầu đăng ký mới: {user.Username}", string.Empty);           
                 return true;
             }
             catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
