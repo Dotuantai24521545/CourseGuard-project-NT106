@@ -43,6 +43,8 @@ namespace CourseGuard.Frontend.UserControls.Shared.CourseWorkspace
         // other refresh (about 4 seconds) to show other people's votes.
         private const int MaxPollsRefreshedPerTick = 5;
         private int _pollRefreshTick;
+        // Set after creating a poll: the next new messages scroll the list to the bottom.
+        private bool _scrollToBottomOnNextMessages;
         private readonly CancellationTokenSource _chatRefreshLifetime = new();
         private bool _refreshTickRunning;
         private CancellationTokenSource? _messageLoadCts;
@@ -504,7 +506,12 @@ namespace CourseGuard.Frontend.UserControls.Shared.CourseWorkspace
                 }
                 else
                 {
-                    _messageList.AppendMessages(messages, userId);
+                    bool forceScroll = _scrollToBottomOnNextMessages;
+                    _messageList.AppendMessages(messages, userId, scrollIfNearBottom: !forceScroll);
+                    if (forceScroll && messages.Count > 0)
+                    {
+                        _scrollToBottomOnNextMessages = false;
+                    }
 
                     await RefreshOpenPollsAsync(userId, courseId, loadGeneration, cancellationToken);
                 }
@@ -1103,6 +1110,9 @@ namespace CourseGuard.Frontend.UserControls.Shared.CourseWorkspace
                     return;
                 }
 
+                // Disabling the composer while saving moves focus into the message list, which
+                // scrolls it to the first message; show the new poll at the bottom instead.
+                _scrollToBottomOnNextMessages = true;
                 await RefreshMessagesAsync();
             }
             catch (Exception ex)
@@ -1115,6 +1125,11 @@ namespace CourseGuard.Frontend.UserControls.Shared.CourseWorkspace
             finally
             {
                 SetComposerSending(false);
+                FocusInputIfAvailable();
+                if (_uiAlive && !IsDisposed && !_messageList.IsDisposed)
+                {
+                    _messageList.ScrollToBottom();
+                }
             }
         }
 
