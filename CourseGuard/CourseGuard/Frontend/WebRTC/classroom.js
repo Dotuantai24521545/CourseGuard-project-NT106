@@ -46,6 +46,7 @@
         presenceTimers: [],
         currentScreenShareOwnerId: null,
         pendingScreenShareOwnerId: null,
+        screenShareStreamId: null,
         tileCache: new Map()
     };
 
@@ -225,6 +226,18 @@
         if (tile.parentElement !== parent) {
             parent.appendChild(tile);
         }
+        resumeTileVideo(tile);
+    }
+
+    // The browser pauses a video element when detachUnusedTiles takes its tile out of the page, and
+    // putting the tile back does not restart it (autoplay only applies when a new source loads).
+    // Tiles are cached and come back with the same stream, so without this a tile shown again after
+    // a screen share stays frozen, and a participant's audio, which plays through it, stays silent.
+    function resumeTileVideo(tile) {
+        const video = tile.querySelector("video");
+        if (video?.srcObject && video.paused) {
+            video.play()?.catch?.(() => { });
+        }
     }
 
     function detachUnusedTiles(activeKeys) {
@@ -249,12 +262,10 @@
         activeKeys.add(localKey);
 
         const remoteTiles = [];
+        // The presenter keeps a camera tile in the filmstrip while sharing: their audio plays through
+        // it, so hiding it would silence them for the whole presentation.
         for (const participant of state.participants.values()) {
             const participantKey = makePeerKey(participant.id);
-            if (state.screenSharing && state.screenStream && isRemoteScreenOwner(participantKey)) {
-                continue;
-            }
-
             const tile = createTile(participantKey, participant.displayName, participant.cameraStream || participant.stream || null, {
                 cameraOff: participant.cameraEnabled === false,
                 strip: state.screenSharing && !!state.screenStream
@@ -483,7 +494,7 @@
                 cameraEnabled: true,
                 micEnabled: true
             };
-            const isScreenTrack = event.track.kind === "video" && isScreenTrackEvent(key, participant);
+            const isScreenTrack = event.track.kind === "video" && isScreenTrackEvent(key, participant, stream);
             if (isScreenTrack) {
                 participant.screenStream = stream;
                 if (isRemoteScreenOwner(key) || state.pendingScreenShareOwnerId === key) {
@@ -517,12 +528,18 @@
         return peer;
     }
 
-    function isScreenTrackEvent(peerId, participant) {
+    function isScreenTrackEvent(peerId, participant, stream) {
         if (!state.screenSharing && !state.pendingScreenShareOwnerId && !state.currentScreenShareOwnerId) {
             return false;
         }
 
         if (state.pendingScreenShareOwnerId === peerId || isRemoteScreenOwner(peerId)) {
+            // The presenter announces the id of the stream it shares; the track arrives in a stream
+            // with that id. Guessing from "already has a camera" misfiles the screen as the camera
+            // when the presenter has no camera.
+            if (state.screenShareStreamId && stream?.id) {
+                return stream.id === state.screenShareStreamId;
+            }
             return !!participant?.cameraStream;
         }
 
@@ -667,6 +684,7 @@
             if (type === "screen-share-state") {
                 state.screenSharing = !!row.payload?.sharing;
                 state.currentScreenShareOwnerId = state.screenSharing ? senderId : null;
+                state.screenShareStreamId = state.screenSharing ? (row.payload?.streamId || null) : null;
                 if (state.screenSharing) {
                     state.pendingScreenShareOwnerId = senderId;
                     const hasScreenStream = syncRemoteScreenStream(senderId);
@@ -860,7 +878,7 @@
             if (failed) throw failed.reason;
 
             screenTrack.onended = () => void stopScreenShare();
-            await state.signaling?.send("screen-share-state", { sharing: true, ownerId: state.config.userId });
+            await state.signaling?.send("screen-share-state", { sharing: true, ownerId: state.config.userId, streamId: displayStream.id });
             post("screen-share-started");
             post("screen-share-track-ready", { userId: state.config.userId });
             postState("screen-share-started");

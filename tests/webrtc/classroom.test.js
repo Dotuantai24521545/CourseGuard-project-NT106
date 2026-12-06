@@ -27,6 +27,75 @@ function stub() {
     });
 }
 
+// Minimal DOM for the layout code, with the media behaviour the page depends on: a video element
+// starts playing when a source is assigned (autoplay), is paused when it is taken out of the page,
+// and is not restarted by putting it back. Moving it straight from one parent to another keeps it
+// playing, like a synchronous appendChild does in the browser.
+class FakeElement {
+    constructor(tagName, connected = false) {
+        this.tagName = tagName.toUpperCase();
+        this.children = [];
+        this.parentElement = null;
+        this.root = connected;
+        this.className = "";
+        this.dataset = {};
+        this.textContent = "";
+        const classes = new Set();
+        this.classList = {
+            toggle: (name, force) => { const on = force === undefined ? !classes.has(name) : !!force; on ? classes.add(name) : classes.delete(name); return on; },
+            contains: (name) => classes.has(name),
+            add: (name) => classes.add(name),
+            remove: (name) => classes.delete(name)
+        };
+        if (this.tagName === "VIDEO") {
+            this.paused = true;
+            this.autoplay = false;
+            this._src = null;
+        }
+    }
+    get isConnected() { let node = this; while (node.parentElement) node = node.parentElement; return node.root; }
+    get srcObject() { return this._src; }
+    set srcObject(value) { this._src = value; this.paused = !(value && this.autoplay); }
+    play() { this.paused = false; return Promise.resolve(); }
+    pause() { this.paused = true; }
+    append(...nodes) { for (const node of nodes) this.appendChild(node); }
+    appendChild(node) {
+        if (node.parentElement) node.parentElement.children.splice(node.parentElement.children.indexOf(node), 1);
+        node.parentElement = this;
+        this.children.push(node);
+        return node;
+    }
+    remove() {
+        const wasConnected = this.isConnected;
+        if (this.parentElement) this.parentElement.children.splice(this.parentElement.children.indexOf(this), 1);
+        this.parentElement = null;
+        if (wasConnected) for (const node of this.descendants()) if (node.tagName === "VIDEO") node.paused = true;
+    }
+    *descendants() { for (const child of this.children) { yield child; yield* child.descendants(); } }
+    querySelector(selector) {
+        for (const node of this.descendants()) {
+            if (selector.startsWith(".") ? node.className.split(" ").includes(selector.slice(1)) : node.tagName === selector.toUpperCase()) return node;
+        }
+        return null;
+    }
+}
+
+function fakeDocument() {
+    const roots = { mediaCanvas: new FakeElement("div", true), mainStage: new FakeElement("div", true), filmstrip: new FakeElement("div", true) };
+    const created = [];
+    const doc = {
+        getElementById: (id) => roots[id] || null,
+        createElement: (tag) => { const element = new FakeElement(tag); created.push(element); return element; },
+        roots,
+        tile: (key) => [...created].reverse().find((e) => e.tagName === "ARTICLE" && e.dataset.peerId === key) || null
+    };
+    return new Proxy(doc, { get: (target, prop) => (prop in target ? target[prop] : stub()) });
+}
+
+function fakeStream(id, tracks = []) {
+    return { id, getTracks: () => tracks, getAudioTracks: () => tracks.filter((t) => t.kind === "audio"), getVideoTracks: () => tracks.filter((t) => t.kind === "video") };
+}
+
 class FakePeer {
     constructor() {
         this.signalingState = "stable";
@@ -36,6 +105,8 @@ class FakePeer {
         this.added = 0;
         this.sentKinds = [];
         this.transceivers = [];
+        this.receivedTrackIds = new Set();
+        this.remoteStreams = new Map();
         this.chain = Promise.resolve();
     }
     // Like Chrome: description and candidate operations run one after another per connection.
@@ -47,6 +118,14 @@ class FakePeer {
         await delay(15);
         this.remoteDescription = desc;
         this.signalingState = desc.type === "offer" ? "have-remote-offer" : "stable";
+        // A description may list the sender's tracks ({ id, kind, stream }); like the browser,
+        // fire ontrack once for each new one, in a stream with the sender's stream id.
+        for (const track of desc.tracks || []) {
+            if (this.receivedTrackIds.has(track.id)) continue;
+            this.receivedTrackIds.add(track.id);
+            if (!this.remoteStreams.has(track.stream)) this.remoteStreams.set(track.stream, fakeStream(track.stream));
+            this.ontrack?.({ track: { id: track.id, kind: track.kind }, streams: [this.remoteStreams.get(track.stream)] });
+        }
     }
     setLocalDescription(desc) { return this.op(() => this._sld(desc)); }
     async _sld(desc) {
@@ -77,6 +156,7 @@ async function loadClassroom(role, devices) {
     const events = [];
     const peers = [];
     let handler = null;
+    const document = fakeDocument();
     class FakeSignaling {
         onSignal(h) { handler = h; }
         onReconnected() { }
@@ -87,7 +167,7 @@ async function loadClassroom(role, devices) {
     }
     const sandbox = {
         console, setTimeout, clearTimeout, Promise,
-        document: stub(),
+        document,
         navigator: {
             mediaDevices: {
                 getUserMedia: async (constraints) => {
@@ -103,7 +183,7 @@ async function loadClassroom(role, devices) {
             }
         },
         MediaStream: class {
-            constructor() { this.t = []; }
+            constructor(tracks) { this.t = [...(tracks || [])]; this.id = "local-" + Math.random().toString(16).slice(2); }
             addTrack(t) { this.t.push(t); }
             getTracks() { return this.t; }
             getAudioTracks() { return this.t.filter((t) => t.kind === "audio"); }
@@ -128,6 +208,7 @@ async function loadClassroom(role, devices) {
     return {
         events,
         peers,
+        document,
         deliver: (row) => handler(row),
         errors: () => events.filter((e) => e.event === "error" || e.state === "failed")
     };
@@ -196,11 +277,70 @@ async function studentAddsNoExtraTransceivers() {
         `transceivers=${peer?.transceivers.length}`);
 }
 
+const camera = [{ id: "cam", kind: "video", stream: "teacher-camera" }, { id: "mic", kind: "audio", stream: "teacher-camera" }];
+const screen = { id: "scr", kind: "video", stream: "teacher-screen-1" };
+const playing = (tile) => !!tile && tile.isConnected && !tile.querySelector("video").paused;
+const shownIn = (page, tile) => tile?.parentElement === page.document.roots.mainStage ? "stage" : tile?.parentElement === page.document.roots.filmstrip ? "strip" : "none";
+
+async function screenShareRoundTripKeepsTeacherLive() {
+    const page = await loadClassroom("student", ["audio", "video"]);
+    page.deliver(fromTeacher("offer", { type: "offer", sdp: "o1", tracks: camera }));
+    await delay(100);
+    const teacher = () => page.document.tile("1");
+    const screenTile = () => page.document.tile("teacher-screen");
+    const before = playing(teacher());
+
+    // Start: the state message comes first, then the renegotiation that adds the screen track.
+    page.deliver(fromTeacher("screen-share-state", { sharing: true, ownerId: "1", streamId: "teacher-screen-1" }));
+    page.deliver(fromTeacher("offer", { type: "offer", sdp: "o2", tracks: [...camera, screen] }));
+    await delay(100);
+    const sharing = { screen: playing(screenTile()) && screenTile().querySelector("video").srcObject?.id === "teacher-screen-1", teacher: playing(teacher()), at: shownIn(page, teacher()) };
+
+    page.deliver(fromTeacher("screen-share-state", { sharing: false }));
+    await delay(50);
+    const stopped = { teacher: playing(teacher()), at: shownIn(page, teacher()), screenGone: !screenTile()?.isConnected };
+
+    // Second share reuses the sender (replaceTrack): no new offer, the old remote track resumes.
+    page.deliver(fromTeacher("screen-share-state", { sharing: true, ownerId: "1", streamId: "teacher-screen-2" }));
+    await delay(50);
+    const again = { screen: playing(screenTile()), teacher: playing(teacher()) };
+
+    page.deliver(fromTeacher("screen-share-state", { sharing: false }));
+    await delay(50);
+    const end = playing(teacher());
+
+    check(before && sharing.screen && sharing.teacher && sharing.at === "strip",
+        "classroom: while the teacher shares, the student sees the live screen and still sees and hears the teacher",
+        `screen=${sharing.screen}, teacherPlaying=${sharing.teacher}, teacherTile=${sharing.at}`);
+    check(stopped.teacher && stopped.at === "stage" && stopped.screenGone,
+        "classroom: after the teacher stops sharing, the teacher's camera and audio play again",
+        `teacherPlaying=${stopped.teacher}, teacherTile=${stopped.at}`);
+    check(again.screen && again.teacher && end,
+        "classroom: a second screen share plays live instead of freezing on the last frame",
+        `screenPlaying=${again.screen}, teacherPlaying=${again.teacher}, afterSecondStop=${end}`);
+}
+
+async function screenOfTeacherWithoutDevicesIsShownAsScreen() {
+    const page = await loadClassroom("student", ["audio", "video"]);
+    page.deliver(fromTeacher("offer", { type: "offer", sdp: "o1", tracks: [] }));
+    await delay(100);
+    page.deliver(fromTeacher("screen-share-state", { sharing: true, ownerId: "1", streamId: "teacher-screen-1" }));
+    page.deliver(fromTeacher("offer", { type: "offer", sdp: "o2", tracks: [screen] }));
+    await delay(100);
+    const screenTile = page.document.tile("teacher-screen");
+    const teacherSource = page.document.tile("1")?.querySelector("video").srcObject?.id ?? "none";
+    check(playing(screenTile) && screenTile.querySelector("video").srcObject?.id === "teacher-screen-1" && teacherSource === "none",
+        "classroom: the screen of a teacher without camera and microphone is shown as the screen, not as the camera",
+        `screenTile=${playing(screenTile)}, teacherTileSource=${teacherSource}`);
+}
+
 (async () => {
     await overlappingOffersAndCandidates();
     await teacherWithoutMicrophoneStillReceivesAudio();
     await teacherWithoutDevicesStillReceivesBoth();
     await studentAddsNoExtraTransceivers();
+    await screenShareRoundTripKeepsTeacherLive();
+    await screenOfTeacherWithoutDevicesIsShownAsScreen();
     console.log(failed ? `RESULT: ${failed} failed.` : "RESULT: all classroom page tests passed.");
     process.exit(failed ? 1 : 0);
 })();

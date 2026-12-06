@@ -80,6 +80,7 @@ Chạy `classroom.js` trong WebView giả, `RTCPeerConnection` giả xếp thao 
 - gửi dồn tín hiệu như relay (không đợi nhau): offer, offer lặp lại của giáo viên khi offer đầu chưa trả lời xong, rồi ICE candidate. Tín hiệu phải được xử lý lần lượt, không còn lỗi `addIceCandidate ... remote description was null`, không mất candidate;
 - giáo viên không có mic (hoặc không có cả mic lẫn camera) vẫn đưa phần audio/video vào offer để nhận tiếng và hình của học viên;
 - học viên chỉ gửi thiết bị mình có, không thêm transceiver thừa.
+- trình bày màn hình (DOM giả mô phỏng việc trình duyệt dừng thẻ video khi gỡ khỏi trang): trong lúc trình bày học viên vẫn thấy và nghe giáo viên ở dải bên dưới; tắt trình bày thì camera và tiếng giáo viên chạy lại; lần trình bày thứ hai không bị đứng hình; màn hình của giáo viên không có camera/mic vẫn hiện là màn hình (nhận theo id luồng giáo viên gửi kèm `screen-share-state`).
 
 Thủ công trên hai máy — chạy cùng một máy không chứng minh NAT/TURN. Ghi kết quả, máy/mạng và log (đã che dữ liệu nhạy cảm) vào PR:
 
