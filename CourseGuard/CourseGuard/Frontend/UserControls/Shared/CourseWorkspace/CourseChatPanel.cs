@@ -39,6 +39,10 @@ namespace CourseGuard.Frontend.UserControls.Shared.CourseWorkspace
         private TableLayoutPanel? _chatGrid;
         private readonly object _messageLoadSync = new();
         private readonly System.Windows.Forms.Timer _chatRefreshTimer = new() { Interval = 2000 };
+        // Votes do not add a message in API mode, so open polls on screen are re-read every
+        // other refresh (about 4 seconds) to show other people's votes.
+        private const int MaxPollsRefreshedPerTick = 5;
+        private int _pollRefreshTick;
         private readonly CancellationTokenSource _chatRefreshLifetime = new();
         private bool _refreshTickRunning;
         private CancellationTokenSource? _messageLoadCts;
@@ -501,6 +505,8 @@ namespace CourseGuard.Frontend.UserControls.Shared.CourseWorkspace
                 else
                 {
                     _messageList.AppendMessages(messages, userId);
+
+                    await RefreshOpenPollsAsync(userId, courseId, loadGeneration, cancellationToken);
                 }
 
                 if (messages.Count == 0)
@@ -1212,6 +1218,34 @@ namespace CourseGuard.Frontend.UserControls.Shared.CourseWorkspace
                 if (_uiAlive && !IsDisposed && !_messageList.IsDisposed)
                 {
                     _messageList.SetPollActionPending(args.MessageId, false);
+                }
+            }
+        }
+
+        private async Task RefreshOpenPollsAsync(int userId, int courseId, int loadGeneration, CancellationToken cancellationToken)
+        {
+            if (++_pollRefreshTick % 2 != 0)
+            {
+                return;
+            }
+
+            foreach (int messageId in _messageList.GetOpenPollMessageIds(MaxPollsRefreshedPerTick))
+            {
+                // "After id - 1, limit 1" returns exactly this message, with the current counts.
+                List<ChatMessageModel> latest = await _chatController.GetMessagesAfterAsync(userId, courseId, messageId - 1, 1, cancellationToken);
+                if (!_uiAlive
+                    || IsDisposed
+                    || _messageList.IsDisposed
+                    || _selectedCourseId != courseId
+                    || _messageLoadGeneration != loadGeneration)
+                {
+                    return;
+                }
+
+                ChatMessageModel? poll = latest.FirstOrDefault(message => message.Id == messageId);
+                if (poll?.Poll != null)
+                {
+                    _messageList.RefreshPollBubble(poll);
                 }
             }
         }

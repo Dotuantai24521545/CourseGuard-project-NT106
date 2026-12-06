@@ -39,6 +39,7 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
         public int PollId => _poll.Id;
         public DateTime SentAt => _message.SentAt;
         public bool IsActionPending { get; private set; }
+        public bool IsPollClosed => _poll.IsClosed;
 
         public PollBubbleControl(ChatMessageModel message, int currentUserId, bool canClosePoll = false)
         {
@@ -86,6 +87,12 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
                 return;
             }
 
+            // Open polls are re-read every few seconds; rebuild only when something changed.
+            if (!HasPollChanged(message.Poll))
+            {
+                return;
+            }
+
             _poll.TotalVotes = message.Poll.TotalVotes;
             _poll.MySelectedOptionId = message.Poll.MySelectedOptionId;
             _poll.IsClosed = message.Poll.IsClosed;
@@ -94,6 +101,19 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
             _poll.Options.AddRange(message.Poll.Options);
             BuildLayout();
             Invalidate(true);
+        }
+
+        private bool HasPollChanged(PollModel latest)
+        {
+            if (latest.TotalVotes != _poll.TotalVotes
+                || latest.MySelectedOptionId != _poll.MySelectedOptionId
+                || latest.IsClosed != _poll.IsClosed
+                || latest.Options.Count != _poll.Options.Count)
+            {
+                return true;
+            }
+
+            return latest.Options.Any(option => _poll.Options.FirstOrDefault(current => current.Id == option.Id)?.VoteCount != option.VoteCount);
         }
 
         private void BuildLayout()

@@ -362,6 +362,18 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
             }
         }
 
+        /// <summary>Message ids of the newest open polls on screen that are not waiting for a vote/close.</summary>
+        public IReadOnlyList<int> GetOpenPollMessageIds(int max)
+        {
+            return _panel.Controls.OfType<PollBubbleControl>()
+                .Where(bubble => !bubble.IsPollClosed && !bubble.IsActionPending)
+                .GroupBy(bubble => bubble.PollId)
+                .Select(group => group.Min(bubble => bubble.MessageId))
+                .OrderByDescending(id => id)
+                .Take(Math.Max(0, max))
+                .ToList();
+        }
+
         public void RefreshPollBubble(ChatMessageModel message)
         {
             if (message == null)
@@ -371,11 +383,11 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
 
             foreach (PollBubbleControl bubble in _panel.Controls.OfType<PollBubbleControl>())
             {
+                // A poll and its "vừa bình chọn" reposts share the poll id: update every copy.
                 if (bubble.MessageId == message.Id || (message.PollId.HasValue && bubble.PollId == message.PollId.Value))
                 {
                     bubble.RefreshPoll(message);
                     bubble.UpdateContainerWidth(AvailableBubbleWidth());
-                    return;
                 }
             }
         }
