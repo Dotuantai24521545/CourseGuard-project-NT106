@@ -1,0 +1,167 @@
+// Tests for the classroom page (CourseGuard/CourseGuard/Frontend/WebRTC/classroom.js).
+// Each scenario runs the page in a fake WebView with a fake RTCPeerConnection that chains its
+// operations like Chrome does, and fake signaling that delivers messages the way
+// relay-signaling.js does (without waiting for the previous one).
+// Usage: node tests/webrtc/classroom.test.js [path to classroom.js]
+const fs = require("fs");
+const path = require("path");
+const vm = require("vm");
+
+const file = process.argv[2] || path.join(__dirname, "../../CourseGuard/CourseGuard/Frontend/WebRTC/classroom.js");
+const source = fs.readFileSync(file, "utf8");
+const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Any DOM access returns a stub that accepts everything.
+function stub() {
+    const fn = function () { return stub(); };
+    return new Proxy(fn, {
+        get(_, prop) {
+            if (prop === Symbol.toPrimitive) return () => "";
+            if (prop === "length") return 0;
+            if (prop === Symbol.iterator) return function* () { };
+            if (prop === "then") return undefined;
+            return stub();
+        },
+        set() { return true; },
+        apply() { return stub(); }
+    });
+}
+
+class FakePeer {
+    constructor() {
+        this.signalingState = "stable";
+        this.remoteDescription = null;
+        this.localDescription = null;
+        this.connectionState = "new";
+        this.added = 0;
+        this.sentKinds = [];
+        this.transceivers = [];
+        this.chain = Promise.resolve();
+    }
+    // Like Chrome: description and candidate operations run one after another per connection.
+    op(fn) { const r = this.chain.then(fn); this.chain = r.catch(() => { }); return r; }
+    addTrack(track) { this.sentKinds.push(track.kind); return {}; }
+    addTransceiver(kind, init) { this.transceivers.push({ kind, direction: init?.direction || "sendrecv" }); return {}; }
+    setRemoteDescription(desc) { return this.op(() => this._srd(desc)); }
+    async _srd(desc) {
+        await delay(15);
+        this.remoteDescription = desc;
+        this.signalingState = desc.type === "offer" ? "have-remote-offer" : "stable";
+    }
+    setLocalDescription(desc) { return this.op(() => this._sld(desc)); }
+    async _sld(desc) {
+        await delay(5);
+        if (desc.type === "rollback") {
+            this.remoteDescription = null;
+            this.signalingState = "stable";
+            return;
+        }
+        this.localDescription = desc;
+        this.signalingState = desc.type === "offer" ? "have-local-offer" : "stable";
+    }
+    createAnswer() { return this.op(async () => { await delay(10); return { type: "answer", sdp: "a" }; }); }
+    createOffer() { return this.op(async () => { await delay(10); return { type: "offer", sdp: "o" }; }); }
+    addIceCandidate() { return this.op(() => this._aic()); }
+    async _aic() {
+        await delay(2);
+        if (!this.remoteDescription) {
+            throw new Error("Failed to execute 'addIceCandidate' on 'RTCPeerConnection': The remote description was null");
+        }
+        this.added++;
+    }
+    close() { }
+}
+
+// Loads a fresh copy of the page. devices: which kinds getUserMedia can provide.
+async function loadClassroom(role, devices) {
+    const events = [];
+    const peers = [];
+    let handler = null;
+    class FakeSignaling {
+        onSignal(h) { handler = h; }
+        onReconnected() { }
+        onTerminated() { }
+        async start() { }
+        async send() { }
+        async stop() { }
+    }
+    const sandbox = {
+        console, setTimeout, clearTimeout, Promise,
+        document: stub(),
+        navigator: {
+            mediaDevices: {
+                getUserMedia: async (constraints) => {
+                    const kind = constraints.audio ? "audio" : "video";
+                    if (!devices.includes(kind)) throw new Error("Requested device not found");
+                    const track = { kind, enabled: true, stop() { } };
+                    return {
+                        getVideoTracks: () => kind === "video" ? [track] : [],
+                        getAudioTracks: () => kind === "audio" ? [track] : [],
+                        getTracks: () => [track]
+                    };
+                }
+            }
+        },
+        MediaStream: class {
+            constructor() { this.t = []; }
+            addTrack(t) { this.t.push(t); }
+            getTracks() { return this.t; }
+            getAudioTracks() { return this.t.filter((t) => t.kind === "audio"); }
+            getVideoTracks() { return this.t.filter((t) => t.kind === "video"); }
+        },
+        RTCPeerConnection: class extends FakePeer { constructor() { super(); peers.push(this); } },
+        RTCSessionDescription: class { constructor(d) { Object.assign(this, d); } },
+        RTCIceCandidate: class { constructor(c) { Object.assign(this, c); } }
+    };
+    sandbox.window = sandbox;
+    sandbox.addEventListener = () => { };
+    sandbox.chrome = { webview: { postMessage: (m) => events.push(m) } };
+    sandbox.CourseGuardRelaySignaling = FakeSignaling;
+    sandbox.__COURSEGUARD_WEBRTC_CONFIG__ = {
+        sessionId: 1, roomId: "r", role, relayWsUrl: "ws://x",
+        userId: role === "teacher" ? "1" : "2",
+        displayName: role
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(source, sandbox, { filename: "classroom.js" });
+    await sandbox.CourseGuardWebRtcClassroom.start();
+    return {
+        events,
+        peers,
+        deliver: (row) => handler(row),
+        errors: () => events.filter((e) => e.event === "error" || e.state === "failed")
+    };
+}
+
+const fromTeacher = (type, payload) => ({ id: Math.random().toString(16), sender_id: "1", sender_role: "teacher", sender_name: "T", signal_type: type, payload });
+const fromStudent = (type, payload) => ({ id: Math.random().toString(16), sender_id: "2", sender_role: "student", sender_name: "S", signal_type: type, payload });
+
+let failed = 0;
+function check(ok, name, detail = "") {
+    console.log(`${ok ? "PASS" : "FAIL"} ${name}${detail ? ` (${detail})` : ""}`);
+    if (!ok) failed++;
+}
+
+async function overlappingOffersAndCandidates() {
+    const page = await loadClassroom("student", ["audio", "video"]);
+    // Burst, not awaited: exactly how the relay client dispatches.
+    page.deliver(fromTeacher("offer", { type: "offer", sdp: "o1" }));
+    page.deliver(fromTeacher("ice-candidate", { candidate: "c1", sdpMid: "0", sdpMLineIndex: 0 }));
+    // The repeated offer lands after the first one is applied but before it is answered.
+    await delay(20);
+    page.deliver(fromTeacher("offer", { type: "offer", sdp: "o2" }));
+    for (let i = 2; i <= 6; i++) page.deliver(fromTeacher("ice-candidate", { candidate: "c" + i, sdpMid: "0", sdpMLineIndex: 0 }));
+    await delay(600);
+
+    const errors = page.errors();
+    const peer = page.peers[0];
+    check(errors.length === 0 && peer?.added === 6 && peer.signalingState === "stable" && !!peer.remoteDescription,
+        "classroom: overlapping offers and ICE candidates are applied in order without errors",
+        `errors=${errors.length}${errors.length ? ` "${errors[0].reason}"` : ""}, candidates=${peer?.added}/6, state=${peer?.signalingState}`);
+}
+
+(async () => {
+    await overlappingOffersAndCandidates();
+    console.log(failed ? `RESULT: ${failed} failed.` : "RESULT: all classroom page tests passed.");
+    process.exit(failed ? 1 : 0);
+})();

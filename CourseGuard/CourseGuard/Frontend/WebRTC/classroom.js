@@ -40,6 +40,8 @@
         participants: new Map(),
         makingOffers: new Set(),
         pendingIceCandidates: new Map(),
+        // Signals are handled one at a time in arrival order (see handleSignal).
+        signalChain: Promise.resolve(),
         announcedPeerIds: new Set(),
         presenceTimers: [],
         currentScreenShareOwnerId: null,
@@ -542,13 +544,34 @@
         const key = makePeerKey(peerId);
         const peer = createPeerConnection(key);
         if (!peer.remoteDescription) {
-            const queue = state.pendingIceCandidates.get(key) || [];
-            queue.push(candidatePayload);
-            state.pendingIceCandidates.set(key, queue);
+            queueIceCandidate(key, candidatePayload);
             return;
         }
 
-        await peer.addIceCandidate(new RTCIceCandidate(candidatePayload));
+        await addIceCandidateSafely(key, peer, candidatePayload);
+    }
+
+    function queueIceCandidate(key, candidatePayload) {
+        const queue = state.pendingIceCandidates.get(key) || [];
+        queue.push(candidatePayload);
+        state.pendingIceCandidates.set(key, queue);
+    }
+
+    // A candidate can lose its remote description while being added (a renegotiation rolled it
+    // back): keep it for the next description instead of failing. Any other rejection only means
+    // this one candidate is unusable (e.g. from an older offer); ICE carries on with the rest, so it
+    // is logged rather than shown to the user as a classroom error.
+    async function addIceCandidateSafely(key, peer, candidatePayload) {
+        try {
+            await peer.addIceCandidate(new RTCIceCandidate(candidatePayload));
+        } catch (error) {
+            if (state.peers.get(key) !== peer) return;
+            if (!peer.remoteDescription) {
+                queueIceCandidate(key, candidatePayload);
+                return;
+            }
+            post("log", { message: `Skipped ICE candidate from ${key}: ${error?.message || error}` });
+        }
     }
 
     async function flushPendingIceCandidates(peerId) {
@@ -561,7 +584,7 @@
 
         state.pendingIceCandidates.delete(key);
         for (const candidatePayload of queue) {
-            await peer.addIceCandidate(new RTCIceCandidate(candidatePayload));
+            await addIceCandidateSafely(key, peer, candidatePayload);
         }
     }
 
@@ -597,7 +620,17 @@
             && peer.connectionState !== "completed";
     }
 
-    async function handleSignal(row) {
+    // The signaling client delivers messages without waiting for the previous one. Handling an
+    // offer awaits several steps, so a second offer (the teacher re-offers on every presence
+    // re-announce) or an ICE candidate could interleave with it and see a half-applied or rolled
+    // back description. Chain them so each signal starts after the previous one finished.
+    function handleSignal(row) {
+        const run = state.signalChain.then(() => processSignal(row));
+        state.signalChain = run.catch(() => { });
+        return run;
+    }
+
+    async function processSignal(row) {
         try {
             const type = row.signal_type;
             const senderId = String(row.sender_id);

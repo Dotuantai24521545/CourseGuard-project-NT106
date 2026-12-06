@@ -69,6 +69,16 @@ dotnet run --project tests/CourseGuard.ServerSecurityTests
 
 Bao gồm kiểm tra tệp/ảnh chat (loại, kích thước, tên tệp, tệp thực thi đổi đuôi), danh sách kết nối lớp học (thay kết nối cũ, không gửi trùng, báo rời phòng đúng lúc, giới hạn phòng, đồng bộ đóng lớp với kết nối đang vào cả đơn luồng lẫn đa luồng), quyền tín hiệu của học viên, kiểm tra quyền theo phiên lớp trước khi cấp ICE/TURN và cấu hình TURN có hạn (HMAC-SHA1, TTL).
 
+Trang lớp học (cần Node.js):
+
+```powershell
+node tests/webrtc/classroom.test.js
+```
+
+Chạy `classroom.js` trong WebView giả, `RTCPeerConnection` giả xếp thao tác như Chrome:
+
+- gửi dồn tín hiệu như relay (không đợi nhau): offer, offer lặp lại của giáo viên khi offer đầu chưa trả lời xong, rồi ICE candidate. Tín hiệu phải được xử lý lần lượt, không còn lỗi `addIceCandidate ... remote description was null`, không mất candidate.
+
 Thủ công trên hai máy — chạy cùng một máy không chứng minh NAT/TURN. Ghi kết quả, máy/mạng và log (đã che dữ liệu nhạy cảm) vào PR:
 
 | # | Kịch bản | Kỳ vọng |
