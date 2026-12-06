@@ -20,6 +20,9 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
         private const int OptionGap = 8;
         private const int FooterHeight = 30;
         private const int BumpCaptionHeight = 18;
+        private static readonly Padding CardPadding = new(16, 14, 16, 12);
+        // Avatar/spacer columns on both sides of the bubble (see BuildLayout).
+        private const int SideColumnsWidth = 2 * (AvatarSize + 8);
 
         private readonly ChatMessageModel _message;
         private readonly PollModel _poll;
@@ -27,6 +30,7 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
         private readonly bool _canClosePoll;
         private readonly ToolTip _toolTip = new();
         private readonly FlowLayoutPanel _stack = new();
+        private int _builtBubbleWidth;
 
         public event EventHandler<PollVoteEventArgs>? VoteRequested;
         public event EventHandler<PollCloseEventArgs>? CloseRequested;
@@ -58,6 +62,12 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
             int safeWidth = Math.Max(280, containerWidth - 28);
             Width = safeWidth;
             Height = CalculatePreferredHeight(safeWidth);
+            // The card is built in the constructor, before the container width is known; build it
+            // again at the real width so it fills the space it should and never overflows it.
+            if (CalculateBubbleWidth(safeWidth) != _builtBubbleWidth)
+            {
+                BuildLayout();
+            }
             Invalidate(true);
         }
 
@@ -125,6 +135,7 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
         private Control CreateContentStack()
         {
             int bubbleWidth = CalculateBubbleWidth(Width <= 0 ? 420 : Width);
+            _builtBubbleWidth = bubbleWidth;
             string senderName = _isMine ? "Bạn" : _message.SenderName.GetShortName();
 
             _stack.Controls.Clear();
@@ -154,7 +165,7 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
                 Width = bubbleWidth,
                 Height = CalculateCardHeight(bubbleWidth),
                 Margin = Padding.Empty,
-                Padding = new Padding(16, 14, 16, 12)
+                Padding = CardPadding
             };
 
             foreach (PollOptionModel option in _poll.Options.OrderBy(option => option.SortOrder).ThenBy(option => option.Id))
@@ -165,7 +176,8 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
                     Height = OptionHeight,
                     Margin = new Padding(0, 0, 0, OptionGap),
                     Enabled = !_poll.IsClosed && !IsActionPending,
-                    Cursor = _poll.IsClosed ? Cursors.Default : Cursors.Hand
+                    Cursor = _poll.IsClosed ? Cursors.Default : Cursors.Hand,
+                    BackColor = card.FillColor
                 };
                 optionRow.Click += (_, _) => OnOptionClicked(option.Id);
                 card.OptionHost.Controls.Add(optionRow);
@@ -179,7 +191,8 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
                     Height = 26,
                     Margin = new Padding(0, 2, 0, 0),
                     Enabled = !IsActionPending,
-                    Cursor = Cursors.Hand
+                    Cursor = Cursors.Hand,
+                    BackColor = card.FillColor
                 };
                 closeButton.Click += (_, _) => OnCloseClicked();
                 card.FooterHost.Controls.Add(closeButton);
@@ -298,13 +311,16 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
         private int CalculateBubbleWidth(int availableWidth)
         {
             int reserved = _isMine ? 128 : 112;
-            int width = Math.Max(MinBubbleWidth, availableWidth - reserved);
-            return Math.Min(MaxBubbleWidth, width);
+            int width = Math.Min(MaxBubbleWidth, Math.Max(MinBubbleWidth, availableWidth - reserved));
+            // Never wider than the space between the side columns: in a narrow chat (the classroom
+            // chat window) the minimum width used to push the right edge and the percentages out.
+            int fits = availableWidth - SideColumnsWidth - 6;
+            return Math.Max(200, Math.Min(width, fits));
         }
 
         private int CalculateCardHeight(int bubbleWidth)
         {
-            int questionWidth = Math.Max(180, bubbleWidth - 32);
+            int questionWidth = Math.Max(120, bubbleWidth - CardPadding.Horizontal);
             Size questionSize = TextRenderer.MeasureText(
                 _poll.Question,
                 AppFonts.Semibold(10f),
@@ -313,7 +329,9 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
             int questionHeight = Math.Max(QuestionLineHeight, questionSize.Height + 2);
             int optionCount = Math.Max(1, _poll.Options.Count);
             int optionHeight = optionCount * (OptionHeight + OptionGap);
-            return 18 + questionHeight + 10 + optionHeight + FooterHeight + 8;
+            // Same stack as PollCardPanel.OnLayout: top padding, badge, question, options, footer,
+            // bottom padding. Leaving the padding out cut off the last option and the footer.
+            return CardPadding.Top + 18 + questionHeight + 10 + optionHeight + FooterHeight + CardPadding.Bottom;
         }
 
         private static void SetEnabledRecursive(Control root, bool enabled)
@@ -332,6 +350,7 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
 
             public FlowLayoutPanel OptionHost { get; } = new();
             public FlowLayoutPanel FooterHost { get; } = new();
+            public Color FillColor => _isMine ? AppColors.AccentPressed : AppColors.BgElevated;
 
             public PollCardPanel(PollModel poll, bool isMine)
             {
@@ -344,13 +363,14 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
                 OptionHost.FlowDirection = FlowDirection.TopDown;
                 OptionHost.WrapContents = false;
                 OptionHost.AutoScroll = false;
-                OptionHost.BackColor = AppColors.BgCard;
+                // Same colour as the card, so the option and footer areas do not show as boxes.
+                OptionHost.BackColor = FillColor;
                 OptionHost.Margin = Padding.Empty;
                 OptionHost.Padding = Padding.Empty;
 
                 FooterHost.FlowDirection = FlowDirection.RightToLeft;
                 FooterHost.WrapContents = false;
-                FooterHost.BackColor = AppColors.BgCard;
+                FooterHost.BackColor = FillColor;
                 FooterHost.Margin = Padding.Empty;
                 FooterHost.Padding = Padding.Empty;
 
@@ -370,7 +390,11 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
                 int questionHeight = Math.Max(QuestionLineHeight, questionSize.Height + 2);
                 int optionTop = Padding.Top + 18 + questionHeight + 10;
                 OptionHost.SetBounds(Padding.Left, optionTop, questionWidth, Math.Max(OptionHeight, Height - optionTop - Padding.Bottom - FooterHeight));
-                FooterHost.SetBounds(Padding.Left, Height - Padding.Bottom - FooterHeight + 4, questionWidth, FooterHeight);
+                // Only the right end holds the close button; the vote count is painted on the left
+                // and a full-width footer covered it.
+                const int footerButtonWidth = 100;
+                FooterHost.Visible = FooterHost.Controls.Count > 0;
+                FooterHost.SetBounds(Padding.Left + Math.Max(0, questionWidth - footerButtonWidth), Height - Padding.Bottom - FooterHeight + 4, Math.Min(questionWidth, footerButtonWidth), FooterHeight);
             }
 
             protected override void OnPaint(PaintEventArgs e)
@@ -392,7 +416,12 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
                 TextRenderer.DrawText(e.Graphics, _poll.Question, AppFonts.Semibold(10f), questionRect, _isMine ? Color.White : AppColors.TextPrimary, TextFormatFlags.WordBreak | TextFormatFlags.NoPadding);
 
                 string footer = _poll.IsClosed ? $"Đã đóng · {_poll.TotalVotes} phiếu" : $"Đang mở · {_poll.TotalVotes} phiếu";
-                Rectangle footerRect = new(Padding.Left, Height - Padding.Bottom - 18, Width - Padding.Horizontal - 104, 18);
+                int closeButtonRoom = FooterHost.Controls.Count > 0 ? FooterHost.Width + 4 : 0;
+                Rectangle footerRect = new(Padding.Left, Height - Padding.Bottom - 18, Width - Padding.Horizontal - closeButtonRoom, 18);
+                if (TextRenderer.MeasureText(footer, AppFonts.Caption).Width > footerRect.Width)
+                {
+                    footer = $"{_poll.TotalVotes} phiếu";
+                }
                 TextRenderer.DrawText(e.Graphics, footer, AppFonts.Caption, footerRect, _isMine ? Color.WhiteSmoke : AppColors.TextSecondary, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
             }
         }
