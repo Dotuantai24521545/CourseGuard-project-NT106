@@ -37,6 +37,10 @@ Kestrel giới hạn body 8 MB, đủ cho tệp 5 MB mã hóa base64 trong JSON.
 - Client tự kết nối lại tối đa 8 lần (1, 2, 4, 8 rồi 10 giây/lần). Sau khi kết nối lại, client gửi lại `participant-join` để đối phương thương lượng lại nếu đã gỡ. Hết lượt thử thì báo lỗi “Mất kết nối máy chủ lớp học”.
 - Học viên không được gửi `teacher-*`, `room-full` hoặc tín hiệu `CLOSE`; server bỏ qua. Danh tính, vai trò và phiên của người gửi luôn do server ghi đè.
 - Tối đa 32 kết nối mỗi lớp ở server; giao diện WebRTC giới hạn 5 học viên có video.
+- Trước khi mở/vào lớp, `ClassroomPreJoinDialog` cho chọn bật/tắt camera và mic (nhớ lựa chọn đến khi tắt app). Trang lớp học bắt đầu đúng trạng thái đó (`micEnabled`/`cameraEnabled` trong cấu hình WebView) và báo lại `local-media-state` để nút native khớp; thiết bị không có thì luôn là tắt.
+- Giơ tay đi qua trang WebRTC: học viên gửi `hand-state {h:1|0}`, ô video của học viên có viền và nhãn "✋ Giơ tay" (xếp lên đầu dải), form giáo viên hiện dải vàng ghi tên người đang giơ tay kèm âm báo. Người giơ tay rời lớp thì tên được gỡ.
+- Kết nối native (`TcpClassroomClient`) bỏ qua tin không đọc được (tín hiệu WebRTC cùng phòng) thay vì ngắt vòng nhận, và chuẩn hóa vai trò người gửi thành chữ hoa.
+- Điểm danh (`Điểm danh buổi học`): mỗi lần vào/ra tạo một dòng `attendance_logs`; hộp thoại gộp theo học viên — giờ vào đầu tiên, giờ rời cuối cùng (hoặc "Đang trong lớp"), số lần vào, tổng thời gian tính từ timestamp. Hợp lệ khi tổng ≥ 30 phút (`AttendanceLogModel.ValidMinutes`). Cột thời gian lưu giờ UTC của database; truy vấn chuyển bằng `AT TIME ZONE` và hộp thoại hiện giờ Việt Nam.
 
 ## Chạy và triển khai
 
@@ -81,6 +85,8 @@ Chạy `classroom.js` trong WebView giả, `RTCPeerConnection` giả xếp thao 
 - giáo viên không có mic (hoặc không có cả mic lẫn camera) vẫn đưa phần audio/video vào offer để nhận tiếng và hình của học viên;
 - học viên chỉ gửi thiết bị mình có, không thêm transceiver thừa.
 - trình bày màn hình (DOM giả mô phỏng việc trình duyệt dừng thẻ video khi gỡ khỏi trang): trong lúc trình bày học viên vẫn thấy và nghe giáo viên ở dải bên dưới; tắt trình bày thì camera và tiếng giáo viên chạy lại; lần trình bày thứ hai không bị đứng hình; màn hình của giáo viên không có camera/mic vẫn hiện là màn hình (nhận theo id luồng giáo viên gửi kèm `screen-share-state`).
+- vào lớp với camera/mic đã tắt: không thiết bị nào bật, `local-media-state` và `participant-join` đều báo tắt; không chọn gì thì bật thiết bị có sẵn;
+- giơ tay: học viên gửi `hand-state` và ô của mình được đánh dấu; giáo viên nhận sự kiện `hand-state` khi học viên giơ/hạ tay và ô học viên được đánh dấu.
 
 Thủ công trên hai máy — chạy cùng một máy không chứng minh NAT/TURN. Ghi kết quả, máy/mạng và log (đã che dữ liệu nhạy cảm) vào PR:
 
