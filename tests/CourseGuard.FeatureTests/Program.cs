@@ -5909,6 +5909,12 @@ static void RunCourseManagementAndSecurityTests()
     // 2. Schedule Conflict Checks
     AssertTrue(db.Contains("HasTeacherConflict"), "DbContext must support teacher conflict detection");
     AssertTrue(db.Contains("HasStudentConflict"), "DbContext must support student conflict detection");
+    string hasStudentConflict = ExtractMethodSource(db, "public bool HasStudentConflict");
+    int existCmdIndex = hasStudentConflict.IndexOf("new NpgsqlCommand(existQuery", StringComparison.Ordinal);
+    AssertTrue(existCmdIndex >= 0, "HasStudentConflict must execute existQuery");
+    string existCmdBlock = hasStudentConflict[existCmdIndex..];
+    AssertTrue(existCmdBlock.Contains("\"@student_id\""), "HasStudentConflict existQuery must bind @student_id");
+    AssertTrue(existCmdBlock.Contains("\"@course_id\""), "HasStudentConflict existQuery must bind @course_id");
     AssertTrue(cc.Contains("HasTeacherConflict"), "CourseController must prevent teacher conflicts");
     AssertTrue(tc.Contains("HasTeacherConflict"), "TeacherController must prevent teacher conflicts");
     AssertTrue(cc.Contains("HasStudentConflict"), "CourseController must prevent student conflicts");
