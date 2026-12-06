@@ -160,8 +160,47 @@ async function overlappingOffersAndCandidates() {
         `errors=${errors.length}${errors.length ? ` "${errors[0].reason}"` : ""}, candidates=${peer?.added}/6, state=${peer?.signalingState}`);
 }
 
+async function teacherOfferKinds(devices) {
+    const page = await loadClassroom("teacher", devices);
+    page.deliver(fromStudent("participant-join", { n: "S", r: "student", c: 1, m: 1 }));
+    await delay(100);
+    const peer = page.peers[0];
+    const offered = new Set([...(peer?.sentKinds || []), ...(peer?.transceivers || []).map((t) => t.kind)]);
+    return { peer, offered };
+}
+
+async function teacherWithoutMicrophoneStillReceivesAudio() {
+    const { peer, offered } = await teacherOfferKinds(["video"]);
+    check(!!peer && offered.has("audio") && offered.has("video")
+        && peer.transceivers.some((t) => t.kind === "audio" && t.direction === "recvonly")
+        && !peer.transceivers.some((t) => t.kind === "video"),
+        "classroom: a teacher without a microphone still offers an audio section to receive the student",
+        `offered=${[...offered].join(",") || "none"}`);
+}
+
+async function teacherWithoutDevicesStillReceivesBoth() {
+    const { peer, offered } = await teacherOfferKinds([]);
+    check(!!peer && offered.has("audio") && offered.has("video")
+        && peer.transceivers.every((t) => t.direction === "recvonly"),
+        "classroom: a teacher without microphone and camera still receives the student's audio and video",
+        `offered=${[...offered].join(",") || "none"}`);
+}
+
+async function studentAddsNoExtraTransceivers() {
+    const page = await loadClassroom("student", ["video"]);
+    page.deliver(fromTeacher("offer", { type: "offer", sdp: "o1" }));
+    await delay(100);
+    const peer = page.peers[0];
+    check(!!peer && peer.transceivers.length === 0 && peer.sentKinds.join() === "video",
+        "classroom: the answering student only sends the devices it has",
+        `transceivers=${peer?.transceivers.length}`);
+}
+
 (async () => {
     await overlappingOffersAndCandidates();
+    await teacherWithoutMicrophoneStillReceivesAudio();
+    await teacherWithoutDevicesStillReceivesBoth();
+    await studentAddsNoExtraTransceivers();
     console.log(failed ? `RESULT: ${failed} failed.` : "RESULT: all classroom page tests passed.");
     process.exit(failed ? 1 : 0);
 })();

@@ -440,6 +440,18 @@
             peer.addTrack(track, state.localStream);
         }
 
+        // The teacher writes every offer, and an offer only carries the media kinds it has a
+        // transceiver for. Without this a teacher with no microphone (or camera) would send an offer
+        // with no audio (or video) section, and the student's microphone (or camera) could never
+        // be sent back. Receive-only transceivers keep both sections in the offer.
+        if (isTeacher()) {
+            for (const kind of ["audio", "video"]) {
+                if (!tracks.some((track) => track.kind === kind)) {
+                    peer.addTransceiver(kind, { direction: "recvonly" });
+                }
+            }
+        }
+
         if (isTeacher() && state.screenSharing && state.screenTrack && state.screenStream) {
             peer._courseGuardScreenSender = peer.addTrack(state.screenTrack, state.screenStream);
         }

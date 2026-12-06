@@ -77,7 +77,9 @@ node tests/webrtc/classroom.test.js
 
 Chạy `classroom.js` trong WebView giả, `RTCPeerConnection` giả xếp thao tác như Chrome:
 
-- gửi dồn tín hiệu như relay (không đợi nhau): offer, offer lặp lại của giáo viên khi offer đầu chưa trả lời xong, rồi ICE candidate. Tín hiệu phải được xử lý lần lượt, không còn lỗi `addIceCandidate ... remote description was null`, không mất candidate.
+- gửi dồn tín hiệu như relay (không đợi nhau): offer, offer lặp lại của giáo viên khi offer đầu chưa trả lời xong, rồi ICE candidate. Tín hiệu phải được xử lý lần lượt, không còn lỗi `addIceCandidate ... remote description was null`, không mất candidate;
+- giáo viên không có mic (hoặc không có cả mic lẫn camera) vẫn đưa phần audio/video vào offer để nhận tiếng và hình của học viên;
+- học viên chỉ gửi thiết bị mình có, không thêm transceiver thừa.
 
 Thủ công trên hai máy — chạy cùng một máy không chứng minh NAT/TURN. Ghi kết quả, máy/mạng và log (đã che dữ liệu nhạy cảm) vào PR:
 
