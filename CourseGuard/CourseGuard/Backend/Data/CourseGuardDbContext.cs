@@ -5983,6 +5983,7 @@ namespace CourseGuard.Backend.Data
             using (var cmd = new NpgsqlCommand(existQuery, connection))
             {
                 cmd.Parameters.AddWithValue("@student_id", studentId);
+                cmd.Parameters.AddWithValue("@course_id", courseId);
                 using var reader = cmd.ExecuteReader();
                 while (reader.Read())
                 {
