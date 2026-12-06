@@ -8,6 +8,7 @@ using CourseGuard.Backend.Controllers;
 using CourseGuard.Backend.Data;
 using CourseGuard.Backend.Models;
 using CourseGuard.Backend.Services.Realtime;
+using CourseGuard.Frontend.Forms.Classroom;
 using CourseGuard.Frontend.Forms.Teacher;
 using CourseGuard.Frontend.Helpers;
 using CourseGuard.Frontend.Theme;
@@ -549,6 +550,10 @@ namespace CourseGuard.Frontend.UserControls.Teacher
             if (_isOpeningClass)
                 return;
 
+            string classTitle = string.IsNullOrWhiteSpace(selectedSession.Title) ? selectedSession.CourseName : selectedSession.Title;
+            if (!ClassroomPreJoinDialog.TryAsk(FindForm(), classTitle, "Mở lớp", out bool initialCameraOn, out bool initialMicOn))
+                return;
+
             _isOpeningClass = true;
             UpdateActionButtons();
             bool launched = false;
@@ -595,7 +600,9 @@ namespace CourseGuard.Frontend.UserControls.Teacher
                         await LoadDataAsync();
                     },
                     courseId: selectedSession.CourseId,
-                    courseName: selectedSession.CourseName);
+                    courseName: selectedSession.CourseName,
+                    initialCameraOn: initialCameraOn,
+                    initialMicOn: initialMicOn);
                 onlineClassForm.FormClosed += async (_, _) =>
                 {
                     try

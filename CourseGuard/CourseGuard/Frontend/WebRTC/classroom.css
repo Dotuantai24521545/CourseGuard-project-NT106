@@ -210,6 +210,30 @@ body {
     display: none;
 }
 
+.hand-badge {
+    position: absolute;
+    z-index: 2;
+    top: 10px;
+    left: 10px;
+    display: none;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: #f59e0b;
+    color: #1f1300;
+    font-size: clamp(0.7rem, 1.2vw, 0.9rem);
+    font-weight: 800;
+    box-shadow: 0 6px 18px rgba(245, 158, 11, 0.45);
+}
+
+.video-tile.hand-raised {
+    border-color: #f59e0b;
+    box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.7), 0 18px 48px rgba(0, 0, 0, 0.34);
+}
+
+.video-tile.hand-raised .hand-badge {
+    display: block;
+}
+
 .video-tile.muted {
     border-color: rgba(239, 68, 68, 0.38);
 }

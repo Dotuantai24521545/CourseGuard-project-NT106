@@ -35,6 +35,7 @@
         screenStream: null,
         micEnabled: true,
         cameraEnabled: true,
+        handRaised: false,
         screenSharing: false,
         peers: new Map(),
         participants: new Map(),
@@ -185,7 +186,11 @@
             avatarName.className = "avatar-name";
 
             placeholder.append(avatarCircle, avatarName);
-            tile.append(video, placeholder);
+
+            const handBadge = document.createElement("div");
+            handBadge.className = "hand-badge";
+            handBadge.textContent = "✋ Giơ tay";
+            tile.append(video, placeholder, handBadge);
             state.tileCache.set(key, tile);
         } else {
             video = tile.querySelector("video");
@@ -198,6 +203,7 @@
         tile.classList.toggle("focused", !!options.focused);
         tile.classList.toggle("camera-off", !!options.cameraOff);
         tile.classList.toggle("strip-tile", !!options.strip);
+        tile.classList.toggle("hand-raised", !!options.handRaised);
         video.muted = !!options.muted;
 
         if (video.srcObject !== (stream || null)) {
@@ -256,18 +262,23 @@
         const localKey = makePeerKey(state.config.userId || "local");
         const localTile = createTile(localKey, localName, state.localStream, {
             muted: true,
+            handRaised: state.handRaised,
             cameraOff: !state.cameraEnabled,
             strip: state.screenSharing && !!state.screenStream
         });
         activeKeys.add(localKey);
 
         const remoteTiles = [];
+        // Raised hands come first so the teacher sees them even when the filmstrip is full.
+        const participantsInOrder = [...state.participants.values()]
+            .sort((a, b) => (b.handRaised === true) - (a.handRaised === true));
         // The presenter keeps a camera tile in the filmstrip while sharing: their audio plays through
         // it, so hiding it would silence them for the whole presentation.
-        for (const participant of state.participants.values()) {
+        for (const participant of participantsInOrder) {
             const participantKey = makePeerKey(participant.id);
             const tile = createTile(participantKey, participant.displayName, participant.cameraStream || participant.stream || null, {
                 cameraOff: participant.cameraEnabled === false,
+                handRaised: participant.handRaised === true,
                 strip: state.screenSharing && !!state.screenStream
             });
             activeKeys.add(participantKey);
@@ -379,11 +390,25 @@
             post("media-warning", { kind: "system", reason: "Không tìm thấy thiết bị thu âm/hình khả dụng. Kết nối chế độ chỉ nghe/xem." });
         }
 
+        // Start with what the user picked before joining (both on when nothing was picked). A
+        // device that is missing stays off whatever was picked.
+        const wantMic = state.config.micEnabled !== false;
+        const wantCamera = state.config.cameraEnabled !== false;
+        if (audioTrack) audioTrack.enabled = wantMic;
+        if (videoTrack) videoTrack.enabled = wantCamera;
+
         state.localStream = stream;
         state.localAudioTrack = audioTrack;
         state.localCameraTrack = videoTrack;
-        state.micEnabled = !!audioTrack;
-        state.cameraEnabled = !!videoTrack;
+        state.micEnabled = !!audioTrack && wantMic;
+        state.cameraEnabled = !!videoTrack && wantCamera;
+        // The native buttons show this state, so they never say "off" while a device is live.
+        post("local-media-state", {
+            mic: state.micEnabled,
+            camera: state.cameraEnabled,
+            hasMic: !!audioTrack,
+            hasCamera: !!videoTrack
+        });
         renderLayout();
     }
 
@@ -407,6 +432,7 @@
             r: state.config.role,
             c: state.cameraEnabled ? 1 : 0,
             m: state.micEnabled ? 1 : 0,
+            h: state.handRaised ? 1 : 0,
             t: state.joinedAt
         };
     }
@@ -429,6 +455,8 @@
             displayName: payload.n || payload.displayName || row.sender_name || row.sender_id,
             cameraEnabled: payload.c === undefined ? payload.cameraEnabled !== false : payload.c === 1,
             micEnabled: payload.m === undefined ? payload.micEnabled !== false : payload.m === 1,
+            // Only presence and hand messages carry h; other signals leave the hand as it was.
+            handRaised: payload.h === undefined ? undefined : payload.h === 1,
             cameraStream: null,
             screenStream: null,
             stream: null
@@ -561,6 +589,7 @@
         state.participants.set(participant.id, {
             ...existing,
             ...participant,
+            handRaised: participant.handRaised ?? existing.handRaised ?? false,
             cameraStream: existing.cameraStream || existing.stream || null,
             screenStream: existing.screenStream || null,
             stream: existing.stream || null
@@ -681,6 +710,16 @@
                 return;
             }
 
+            if (type === "hand-state") {
+                const before = state.participants.get(senderId)?.handRaised === true;
+                const participant = upsertRemoteParticipant(row);
+                const raised = row.payload?.h === 1;
+                if (raised !== before) {
+                    post("hand-state", { userId: senderId, displayName: participant.displayName, role: participant.role, raised });
+                }
+                return;
+            }
+
             if (type === "screen-share-state") {
                 state.screenSharing = !!row.payload?.sharing;
                 state.currentScreenShareOwnerId = state.screenSharing ? senderId : null;
@@ -779,7 +818,12 @@
         }
 
         const isNewParticipant = !state.participants.has(participant.id);
+        const handWasRaised = state.participants.get(participant.id)?.handRaised === true;
         upsertRemoteParticipant(row);
+        // A presence re-announce carries the hand too (e.g. the teacher reconnected meanwhile).
+        if (participant.handRaised === true && !handWasRaised) {
+            post("hand-state", { userId: participant.id, displayName: participant.displayName, role: participant.role, raised: true });
+        }
         post("participant-joined", {
             userId: participant.id,
             role: participant.role,
@@ -830,6 +874,13 @@
         post("camera-state", { enabled: state.cameraEnabled });
         renderLayout();
         await state.signaling?.send("media-state", { m: state.micEnabled ? 1 : 0, c: state.cameraEnabled ? 1 : 0 });
+    }
+
+    async function setHandRaised(raised) {
+        if (!isStudent()) return;
+        state.handRaised = !!raised;
+        renderLayout();
+        await state.signaling?.send("hand-state", { h: state.handRaised ? 1 : 0 });
     }
 
     async function startScreenShare() {
@@ -1041,7 +1092,8 @@
         toggleScreenShare,
         setLayoutMode,
         applyTeacherMute,
-        kickByTeacher
+        kickByTeacher,
+        setHandRaised
     };
 
     post("loaded");

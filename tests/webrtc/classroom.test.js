@@ -151,10 +151,13 @@ class FakePeer {
     close() { }
 }
 
-// Loads a fresh copy of the page. devices: which kinds getUserMedia can provide.
-async function loadClassroom(role, devices) {
+// Loads a fresh copy of the page. devices: which kinds getUserMedia can provide. extraConfig is
+// merged into the config the native host injects (for example the pre-join mic/camera choice).
+async function loadClassroom(role, devices, extraConfig = {}) {
     const events = [];
     const peers = [];
+    const sent = [];
+    const localTracks = [];
     let handler = null;
     const document = fakeDocument();
     class FakeSignaling {
@@ -162,7 +165,7 @@ async function loadClassroom(role, devices) {
         onReconnected() { }
         onTerminated() { }
         async start() { }
-        async send() { }
+        async send(type, payload) { sent.push({ type, payload }); }
         async stop() { }
     }
     const sandbox = {
@@ -174,6 +177,7 @@ async function loadClassroom(role, devices) {
                     const kind = constraints.audio ? "audio" : "video";
                     if (!devices.includes(kind)) throw new Error("Requested device not found");
                     const track = { kind, enabled: true, stop() { } };
+                    localTracks.push(track);
                     return {
                         getVideoTracks: () => kind === "video" ? [track] : [],
                         getAudioTracks: () => kind === "audio" ? [track] : [],
@@ -200,7 +204,8 @@ async function loadClassroom(role, devices) {
     sandbox.__COURSEGUARD_WEBRTC_CONFIG__ = {
         sessionId: 1, roomId: "r", role, relayWsUrl: "ws://x",
         userId: role === "teacher" ? "1" : "2",
-        displayName: role
+        displayName: role,
+        ...extraConfig
     };
     vm.createContext(sandbox);
     vm.runInContext(source, sandbox, { filename: "classroom.js" });
@@ -208,7 +213,10 @@ async function loadClassroom(role, devices) {
     return {
         events,
         peers,
+        sent,
+        localTracks,
         document,
+        api: sandbox.CourseGuardWebRtcClassroom,
         deliver: (row) => handler(row),
         errors: () => events.filter((e) => e.event === "error" || e.state === "failed")
     };
@@ -334,6 +342,63 @@ async function screenOfTeacherWithoutDevicesIsShownAsScreen() {
         `screenTile=${playing(screenTile)}, teacherTileSource=${teacherSource}`);
 }
 
+async function joinWithMicAndCameraOff() {
+    const page = await loadClassroom("student", ["audio", "video"], { micEnabled: false, cameraEnabled: false });
+    await delay(20);
+    const live = page.localTracks.filter((t) => t.enabled).map((t) => t.kind);
+    const reported = page.events.filter((e) => e.event === "local-media-state").pop();
+    const announced = page.sent.filter((m) => m.type === "participant-join").pop()?.payload;
+    check(live.length === 0 && reported && reported.mic === false && reported.camera === false && reported.hasMic && reported.hasCamera
+        && (!announced || (announced.m === 0 && announced.c === 0)),
+        "classroom: joining with mic and camera off keeps both devices off and tells the native buttons",
+        `liveTracks=${live.join(",") || "none"}, reported=${reported ? `mic=${reported.mic},camera=${reported.camera}` : "none"}, announced=${announced ? `m=${announced.m},c=${announced.c}` : "none"}`);
+}
+
+async function joinWithDefaultsTurnsDevicesOn() {
+    const page = await loadClassroom("student", ["audio"]);
+    await delay(20);
+    const reported = page.events.filter((e) => e.event === "local-media-state").pop();
+    check(page.localTracks.every((t) => t.enabled) && reported?.mic === true && reported?.camera === false && reported?.hasCamera === false,
+        "classroom: without a choice the devices start on, and a missing camera is reported off",
+        reported ? `mic=${reported.mic}, camera=${reported.camera}` : "no state");
+}
+
+async function studentRaisesHand() {
+    const page = await loadClassroom("student", ["audio", "video"]);
+    if (typeof page.api.setHandRaised !== "function") {
+        check(false, "classroom: a student raising and lowering the hand sends it to the class and marks the own tile", "setHandRaised is missing");
+        return;
+    }
+    await page.api.setHandRaised(true);
+    const up = page.sent.filter((m) => m.type === "hand-state").pop()?.payload;
+    const ownTile = page.document.tile("2");
+    const marked = !!ownTile?.classList.contains("hand-raised");
+    await page.api.setHandRaised(false);
+    const down = page.sent.filter((m) => m.type === "hand-state").pop()?.payload;
+    check(up?.h === 1 && down?.h === 0 && marked && !page.document.tile("2").classList.contains("hand-raised"),
+        "classroom: a student raising and lowering the hand sends it to the class and marks the own tile",
+        `up=${JSON.stringify(up)}, down=${JSON.stringify(down)}, marked=${marked}`);
+}
+
+async function teacherSeesRaisedHand() {
+    const page = await loadClassroom("teacher", ["audio", "video"]);
+    page.deliver(fromStudent("participant-join", { n: "S", r: "student", c: 1, m: 1 }));
+    await delay(100);
+    page.deliver(fromStudent("hand-state", { h: 1 }));
+    await delay(20);
+    const raised = page.events.filter((e) => e.event === "hand-state");
+    const tile = page.document.tile("2");
+    const marked = !!tile?.classList.contains("hand-raised");
+    const first = page.document.roots.filmstrip.children[0]?.dataset.peerId ?? page.document.roots.mainStage.children[0]?.dataset.peerId;
+    page.deliver(fromStudent("hand-state", { h: 0 }));
+    await delay(20);
+    const all = page.events.filter((e) => e.event === "hand-state");
+    check(raised.length === 1 && raised[0].raised === true && String(raised[0].userId) === "2" && marked
+        && all.length === 2 && all[1].raised === false && !page.document.tile("2").classList.contains("hand-raised"),
+        "classroom: the teacher is told when a student raises and lowers the hand, and the student's tile is marked",
+        `events=${all.map((e) => e.raised).join(",")}, marked=${marked}, firstTile=${first}`);
+}
+
 (async () => {
     await overlappingOffersAndCandidates();
     await teacherWithoutMicrophoneStillReceivesAudio();
@@ -341,6 +406,10 @@ async function screenOfTeacherWithoutDevicesIsShownAsScreen() {
     await studentAddsNoExtraTransceivers();
     await screenShareRoundTripKeepsTeacherLive();
     await screenOfTeacherWithoutDevicesIsShownAsScreen();
+    await joinWithMicAndCameraOff();
+    await joinWithDefaultsTurnsDevicesOn();
+    await studentRaisesHand();
+    await teacherSeesRaisedHand();
     console.log(failed ? `RESULT: ${failed} failed.` : "RESULT: all classroom page tests passed.");
     process.exit(failed ? 1 : 0);
 })();
