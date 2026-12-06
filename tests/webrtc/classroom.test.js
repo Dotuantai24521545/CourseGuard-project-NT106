@@ -40,6 +40,7 @@ class FakeElement {
         this.className = "";
         this.dataset = {};
         this.textContent = "";
+        this.listeners = {};
         const classes = new Set();
         this.classList = {
             toggle: (name, force) => { const on = force === undefined ? !classes.has(name) : !!force; on ? classes.add(name) : classes.delete(name); return on; },
@@ -56,6 +57,8 @@ class FakeElement {
     get isConnected() { let node = this; while (node.parentElement) node = node.parentElement; return node.root; }
     get srcObject() { return this._src; }
     set srcObject(value) { this._src = value; this.paused = !(value && this.autoplay); }
+    addEventListener(type, handler) { this.listeners[type] = handler; }
+    click() { this.listeners.click?.({ stopPropagation() { } }); }
     play() { this.paused = false; return Promise.resolve(); }
     pause() { this.paused = true; }
     append(...nodes) { for (const node of nodes) this.appendChild(node); }
@@ -399,6 +402,78 @@ async function teacherSeesRaisedHand() {
         `events=${all.map((e) => e.raised).join(",")}, marked=${marked}, firstTile=${first}`);
 }
 
+const layoutOf = (page) => ({
+    stage: page.document.roots.mainStage.children.map((tile) => tile.dataset.peerId),
+    strip: page.document.roots.filmstrip.children.map((tile) => tile.dataset.peerId)
+});
+// A page without pin buttons gets a stand-in that does nothing, so the checks fail instead of crashing.
+const pinButtonOf = (page, key) => page.document.tile(key)?.querySelector(".pin-button") ?? { click() { }, textContent: "none" };
+
+async function studentSeesTeacherPinnedAndCanUnpin() {
+    const page = await loadClassroom("student", ["audio", "video"]);
+    page.deliver(fromTeacher("offer", { type: "offer", sdp: "o1", tracks: camera }));
+    await delay(100);
+    const pinnedAtStart = layoutOf(page);
+    const label = pinButtonOf(page, "1")?.textContent;
+    const markedPinned = page.document.tile("1").classList.contains("pinned");
+    pinButtonOf(page, "1").click();
+    const unpinned = layoutOf(page);
+    const gridLayout = !page.document.roots.mediaCanvas.classList.contains("pinned-layout");
+    pinButtonOf(page, "2").click();
+    const selfPinned = layoutOf(page);
+    check(pinnedAtStart.stage.join() === "1" && pinnedAtStart.strip.join() === "2" && markedPinned && label === "📌 Bỏ ghim",
+        "classroom: a student joins with the teacher pinned on the stage and the others beside it",
+        `stage=${pinnedAtStart.stage}, strip=${pinnedAtStart.strip}, button=${label}`);
+    check(unpinned.stage.length === 2 && unpinned.strip.length === 0 && gridLayout,
+        "classroom: unpinning the teacher returns to the grid",
+        `stage=${unpinned.stage}, strip=${unpinned.strip}`);
+    check(selfPinned.stage.join() === "2" && selfPinned.strip.join() === "1",
+        "classroom: any tile can be pinned instead",
+        `stage=${selfPinned.stage}, strip=${selfPinned.strip}`);
+}
+
+async function screenShareTakesStageThenTeacherIsPinnedAgain() {
+    const page = await loadClassroom("student", ["audio", "video"]);
+    page.deliver(fromTeacher("offer", { type: "offer", sdp: "o1", tracks: camera }));
+    await delay(100);
+    pinButtonOf(page, "2").click();
+    page.deliver(fromTeacher("screen-share-state", { sharing: true, ownerId: "1", streamId: "teacher-screen-1" }));
+    page.deliver(fromTeacher("offer", { type: "offer", sdp: "o2", tracks: [...camera, screen] }));
+    await delay(100);
+    const sharing = layoutOf(page);
+    page.deliver(fromTeacher("screen-share-state", { sharing: false }));
+    await delay(50);
+    const after = layoutOf(page);
+    check(sharing.stage.join() === "teacher-screen" && sharing.strip.includes("1") && sharing.strip.includes("2")
+        && after.stage.join() === "1" && playing(page.document.tile("1")),
+        "classroom: a new screen share takes the stage, and afterwards the teacher is pinned again",
+        `sharing stage=${sharing.stage}, after stage=${after.stage}`);
+}
+
+async function teacherStartsWithGridAndCanPinStudent() {
+    const page = await loadClassroom("teacher", ["audio", "video"]);
+    page.deliver(fromStudent("participant-join", { n: "S", r: "student", c: 1, m: 1 }));
+    await delay(100);
+    const start = layoutOf(page);
+    pinButtonOf(page, "2").click();
+    const pinned = layoutOf(page);
+    check(start.stage.length === 2 && start.strip.length === 0 && pinned.stage.join() === "2" && pinned.strip.join() === "1",
+        "classroom: the teacher starts with the grid (nothing pinned) and can pin a student",
+        `start stage=${start.stage}, pinned stage=${pinned.stage}`);
+}
+
+async function tilesShowRoleLabels() {
+    const page = await loadClassroom("student", ["audio", "video"]);
+    page.deliver(fromTeacher("offer", { type: "offer", sdp: "o1", tracks: camera }));
+    page.deliver(fromTeacher("screen-share-state", { sharing: true, ownerId: "1", streamId: "teacher-screen-1" }));
+    page.deliver(fromTeacher("offer", { type: "offer", sdp: "o2", tracks: [...camera, screen] }));
+    await delay(150);
+    const label = (key) => page.document.tile(key)?.querySelector(".role-badge")?.textContent ?? "none";
+    check(label("1") === "Teacher" && label("2") === "Student" && label("teacher-screen") === "Teacher",
+        "classroom: every tile is labelled Teacher or Student, including the shared screen",
+        `teacher=${label("1")}, self=${label("2")}, screen=${label("teacher-screen")}`);
+}
+
 (async () => {
     await overlappingOffersAndCandidates();
     await teacherWithoutMicrophoneStillReceivesAudio();
@@ -410,6 +485,10 @@ async function teacherSeesRaisedHand() {
     await joinWithDefaultsTurnsDevicesOn();
     await studentRaisesHand();
     await teacherSeesRaisedHand();
+    await studentSeesTeacherPinnedAndCanUnpin();
+    await screenShareTakesStageThenTeacherIsPinnedAgain();
+    await teacherStartsWithGridAndCanPinStudent();
+    await tilesShowRoleLabels();
     console.log(failed ? `RESULT: ${failed} failed.` : "RESULT: all classroom page tests passed.");
     process.exit(failed ? 1 : 0);
 })();

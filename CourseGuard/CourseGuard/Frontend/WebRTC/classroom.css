@@ -43,7 +43,8 @@ body {
 }
 
 .media-canvas.screen-share,
-.media-canvas.screen-share-mode {
+.media-canvas.screen-share-mode,
+.media-canvas.pinned-layout {
     grid-template-columns: minmax(0, 1fr) 220px;
     grid-template-rows: minmax(0, 1fr);
     gap: 12px;
@@ -64,7 +65,8 @@ body {
 }
 
 .media-canvas.screen-share .main-stage,
-.media-canvas.screen-share-mode .main-stage {
+.media-canvas.screen-share-mode .main-stage,
+.media-canvas.pinned-layout .main-stage {
     display: block;
     position: relative;
     overflow: hidden;
@@ -84,12 +86,14 @@ body {
 
 .media-canvas.has-filmstrip .filmstrip,
 .media-canvas.screen-share .filmstrip,
-.media-canvas.screen-share-mode .filmstrip {
+.media-canvas.screen-share-mode .filmstrip,
+.media-canvas.pinned-layout .filmstrip {
     display: flex;
 }
 
 .media-canvas.screen-share .filmstrip,
-.media-canvas.screen-share-mode .filmstrip {
+.media-canvas.screen-share-mode .filmstrip,
+.media-canvas.pinned-layout .filmstrip {
     flex-direction: column;
     overflow-x: hidden;
     overflow-y: auto;
@@ -146,7 +150,8 @@ body {
 }
 
 .media-canvas.screen-share .filmstrip .video-tile,
-.media-canvas.screen-share-mode .filmstrip .video-tile {
+.media-canvas.screen-share-mode .filmstrip .video-tile,
+.media-canvas.pinned-layout .filmstrip .video-tile {
     flex: 0 0 calc((100vh - 74px) / 6);
     width: 100%;
     height: calc((100vh - 74px) / 6);
@@ -238,6 +243,59 @@ body {
     border-color: rgba(239, 68, 68, 0.38);
 }
 
+.pin-button {
+    position: absolute;
+    z-index: 3;
+    top: 10px;
+    right: 10px;
+    padding: 4px 10px;
+    border: 1px solid rgba(255, 255, 255, 0.28);
+    border-radius: 999px;
+    background: rgba(8, 9, 20, 0.72);
+    color: var(--cg-text);
+    font: 700 clamp(0.68rem, 1.1vw, 0.85rem) "Segoe UI", system-ui, sans-serif;
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 0.15s ease;
+}
+
+.video-tile:hover .pin-button,
+.video-tile.pinned .pin-button,
+.pin-button:focus-visible {
+    opacity: 1;
+}
+
+.video-tile.pinned .pin-button {
+    border-color: transparent;
+    background: var(--cg-primary);
+}
+
+.pin-button:focus-visible {
+    outline: 2px solid #c4b5fd;
+    outline-offset: 2px;
+}
+
+.role-badge {
+    position: absolute;
+    z-index: 2;
+    right: 10px;
+    bottom: 10px;
+    padding: 2px 9px;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    border-radius: 999px;
+    background: rgba(8, 9, 20, 0.7);
+    color: #dbe4ff;
+    font: 700 clamp(0.62rem, 1vw, 0.78rem) "Segoe UI", system-ui, sans-serif;
+    letter-spacing: 0.02em;
+    pointer-events: none;
+}
+
+.role-badge.teacher {
+    border-color: transparent;
+    background: var(--cg-primary);
+    color: #ffffff;
+}
+
 .hidden {
     display: none !important;
 }
@@ -250,7 +308,8 @@ body {
     }
 
     .media-canvas.screen-share,
-    .media-canvas.screen-share-mode {
+    .media-canvas.screen-share-mode,
+    .media-canvas.pinned-layout {
         grid-template-columns: minmax(0, 1fr) 132px;
         grid-template-rows: minmax(0, 1fr);
         gap: 8px;
@@ -268,7 +327,8 @@ body {
     }
 
     .media-canvas.screen-share .filmstrip .video-tile,
-    .media-canvas.screen-share-mode .filmstrip .video-tile {
+    .media-canvas.screen-share-mode .filmstrip .video-tile,
+    .media-canvas.pinned-layout .filmstrip .video-tile {
         flex-basis: calc((100vh - 58px) / 6);
         width: 100%;
         height: calc((100vh - 58px) / 6);

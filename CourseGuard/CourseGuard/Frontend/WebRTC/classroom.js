@@ -19,6 +19,7 @@
     const MAX_STUDENTS = 5;
     const TEACHER_ROLE = "teacher";
     const STUDENT_ROLE = "student";
+    const SCREEN_KEY = "teacher-screen";
     const canvas = document.getElementById("mediaCanvas");
     const mainStage = document.getElementById("mainStage");
     const filmstrip = document.getElementById("filmstrip");
@@ -48,6 +49,13 @@
         currentScreenShareOwnerId: null,
         pendingScreenShareOwnerId: null,
         screenShareStreamId: null,
+        // Pinning (like Meet/Teams): the pinned tile fills the stage, the rest go to the side.
+        // Until the user picks, a student sees the teacher pinned and a new screen share takes
+        // the stage; pinChosen records that the user pinned or unpinned something themselves.
+        pinChosen: false,
+        pinnedKey: null,
+        effectivePinnedKey: null,
+        screenShareShown: false,
         tileCache: new Map()
     };
 
@@ -190,7 +198,19 @@
             const handBadge = document.createElement("div");
             handBadge.className = "hand-badge";
             handBadge.textContent = "✋ Giơ tay";
-            tile.append(video, placeholder, handBadge);
+
+            const pinButton = document.createElement("button");
+            pinButton.type = "button";
+            pinButton.className = "pin-button";
+            pinButton.addEventListener("click", (event) => {
+                event?.stopPropagation?.();
+                togglePin(tile.dataset.peerId);
+            });
+            // Bottom-right label with the account's role, so the teacher (and whose screen is
+            // shown) is easy to tell apart from the students.
+            const roleBadge = document.createElement("div");
+            roleBadge.className = "role-badge";
+            tile.append(video, placeholder, handBadge, pinButton, roleBadge);
             state.tileCache.set(key, tile);
         } else {
             video = tile.querySelector("video");
@@ -204,6 +224,19 @@
         tile.classList.toggle("camera-off", !!options.cameraOff);
         tile.classList.toggle("strip-tile", !!options.strip);
         tile.classList.toggle("hand-raised", !!options.handRaised);
+        tile.classList.toggle("pinned", !!options.pinned);
+        const roleBadge = tile.querySelector(".role-badge");
+        if (roleBadge) {
+            const role = String(options.role || "").toLowerCase();
+            roleBadge.textContent = role === TEACHER_ROLE ? "Teacher" : role === STUDENT_ROLE ? "Student" : "";
+            roleBadge.classList.toggle("teacher", role === TEACHER_ROLE);
+            roleBadge.classList.toggle("hidden", !roleBadge.textContent);
+        }
+        const pinButton = tile.querySelector(".pin-button");
+        if (pinButton) {
+            pinButton.textContent = options.pinned ? "📌 Bỏ ghim" : "📌 Ghim";
+            pinButton.title = options.pinned ? "Bỏ ghim, trở về lưới" : "Ghim để phóng to";
+        }
         video.muted = !!options.muted;
 
         if (video.srcObject !== (stream || null)) {
@@ -254,65 +287,102 @@
         }
     }
 
+    function teacherParticipantKey() {
+        for (const participant of state.participants.values()) {
+            if (participant.role === TEACHER_ROLE) return makePeerKey(participant.id);
+        }
+        return null;
+    }
+
+    // Which tile fills the stage, or null for the plain grid.
+    function resolvePinnedKey(availableKeys, hasScreenShare) {
+        if (state.pinChosen) {
+            if (!state.pinnedKey) return null;
+            if (availableKeys.has(state.pinnedKey)) return state.pinnedKey;
+            // The pinned person left or the pinned screen ended: back to the default.
+            state.pinChosen = false;
+            state.pinnedKey = null;
+        }
+        if (hasScreenShare) return SCREEN_KEY;
+        if (isStudent()) {
+            const teacherKey = teacherParticipantKey();
+            if (teacherKey && availableKeys.has(teacherKey)) return teacherKey;
+        }
+        return null;
+    }
+
+    function togglePin(key) {
+        const target = key === undefined || key === null ? null : makePeerKey(key);
+        state.pinChosen = true;
+        state.pinnedKey = target && target !== state.effectivePinnedKey ? target : null;
+        renderLayout();
+        post("pin-changed", { pinned: state.effectivePinnedKey });
+    }
+
     function renderLayout() {
         if (!canvas || !mainStage || !filmstrip || !state.config) return;
 
-        const activeKeys = new Set();
-        const localName = state.config.displayName || "Bạn";
-        const localKey = makePeerKey(state.config.userId || "local");
-        const localTile = createTile(localKey, localName, state.localStream, {
-            muted: true,
-            handRaised: state.handRaised,
-            cameraOff: !state.cameraEnabled,
-            strip: state.screenSharing && !!state.screenStream
-        });
-        activeKeys.add(localKey);
+        const hasScreenShare = state.screenSharing && !!state.screenStream;
+        // A new presentation takes the stage even if the user had pinned someone, as in Meet.
+        if (hasScreenShare && !state.screenShareShown) {
+            state.pinChosen = false;
+            state.pinnedKey = null;
+        }
+        state.screenShareShown = hasScreenShare;
 
-        const remoteTiles = [];
-        // Raised hands come first so the teacher sees them even when the filmstrip is full.
+        const localKey = makePeerKey(state.config.userId || "local");
+        // Raised hands come first so the teacher sees them even when the side column is full.
         const participantsInOrder = [...state.participants.values()]
             .sort((a, b) => (b.handRaised === true) - (a.handRaised === true));
-        // The presenter keeps a camera tile in the filmstrip while sharing: their audio plays through
-        // it, so hiding it would silence them for the whole presentation.
-        for (const participant of participantsInOrder) {
-            const participantKey = makePeerKey(participant.id);
-            const tile = createTile(participantKey, participant.displayName, participant.cameraStream || participant.stream || null, {
-                cameraOff: participant.cameraEnabled === false,
-                handRaised: participant.handRaised === true,
-                strip: state.screenSharing && !!state.screenStream
-            });
-            activeKeys.add(participantKey);
-            remoteTiles.push(tile);
-        }
+        const availableKeys = new Set([localKey, ...participantsInOrder.map((participant) => makePeerKey(participant.id))]);
+        if (hasScreenShare) availableKeys.add(SCREEN_KEY);
+        const pinned = resolvePinnedKey(availableKeys, hasScreenShare);
+        state.effectivePinnedKey = pinned;
+        const placement = (key) => ({ pinned: pinned === key, focused: pinned === key, strip: !!pinned && pinned !== key });
 
-        const hasScreenShare = state.screenSharing && !!state.screenStream;
-        canvas.classList.toggle("screen-share", hasScreenShare);
-        canvas.classList.toggle("has-filmstrip", !hasScreenShare && remoteTiles.length > 0);
-        canvas.classList.toggle("screen-share-mode", hasScreenShare);
+        const tiles = [];
+        const localName = state.config.displayName || "Bạn";
+        tiles.push([localKey, createTile(localKey, localName, state.localStream, {
+            muted: true,
+            role: state.config.role,
+            handRaised: state.handRaised,
+            cameraOff: !state.cameraEnabled,
+            ...placement(localKey)
+        })]);
 
         if (hasScreenShare) {
             const owner = state.participants.get(makePeerKey(state.currentScreenShareOwnerId || ""));
             const screenTitle = owner?.displayName ? `Màn hình ${owner.displayName}` : "Màn hình giáo viên";
-            const screenTile = createTile("teacher-screen", screenTitle, state.screenStream, {
+            tiles.unshift([SCREEN_KEY, createTile(SCREEN_KEY, screenTitle, state.screenStream, {
                 screen: true,
-                focused: true,
-                cameraOff: false
-            });
-            activeKeys.add("teacher-screen");
-            moveTile(mainStage, screenTile);
-            moveTile(filmstrip, localTile);
-            for (const tile of remoteTiles.slice(0, 5)) {
-                moveTile(filmstrip, tile);
-            }
-            detachUnusedTiles(activeKeys);
-            return;
+                role: owner?.role || (isTeacher() ? TEACHER_ROLE : ""),
+                cameraOff: false,
+                ...placement(SCREEN_KEY)
+            })]);
         }
 
-        moveTile(mainStage, localTile);
-        for (const tile of remoteTiles) {
-            moveTile(mainStage, tile);
+        // The presenter keeps a camera tile beside the screen: their audio plays through it, so
+        // hiding it would silence them for the whole presentation. Every tile stays in the page
+        // for the same reason; the side column scrolls instead.
+        for (const participant of participantsInOrder) {
+            const participantKey = makePeerKey(participant.id);
+            tiles.push([participantKey, createTile(participantKey, participant.displayName, participant.cameraStream || participant.stream || null, {
+                cameraOff: participant.cameraEnabled === false,
+                role: participant.role,
+                handRaised: participant.handRaised === true,
+                ...placement(participantKey)
+            })]);
         }
-        detachUnusedTiles(activeKeys);
+
+        canvas.classList.toggle("pinned-layout", !!pinned);
+        canvas.classList.toggle("screen-share", pinned === SCREEN_KEY);
+        canvas.classList.toggle("screen-share-mode", pinned === SCREEN_KEY);
+        canvas.classList.toggle("has-filmstrip", false);
+
+        for (const [key, tile] of tiles) {
+            moveTile(pinned && key !== pinned ? filmstrip : mainStage, tile);
+        }
+        detachUnusedTiles(new Set(tiles.map(([key]) => key)));
     }
 
     async function start() {
@@ -1052,7 +1122,11 @@
             tile.remove();
         }
         state.tileCache.clear();
-        canvas?.classList.remove("has-filmstrip", "screen-share", "screen-share-mode");
+        canvas?.classList.remove("has-filmstrip", "screen-share", "screen-share-mode", "pinned-layout");
+        state.pinChosen = false;
+        state.pinnedKey = null;
+        state.effectivePinnedKey = null;
+        state.screenShareShown = false;
 
         await state.signaling?.stop();
         state.signaling = null;
@@ -1093,7 +1167,8 @@
         setLayoutMode,
         applyTeacherMute,
         kickByTeacher,
-        setHandRaised
+        setHandRaised,
+        togglePin
     };
 
     post("loaded");
