@@ -565,6 +565,13 @@ namespace CourseGuard.Frontend.Forms.Admin
             _pendingStudentIds = new HashSet<int>();
             UpdateStudentActionButtons();
 
+            if (status.Contains("Pending") || status.Contains("Approved"))
+            {
+                // Không cho thao tác trên danh sách của bộ lọc trước trong lúc tải.
+                cboStudent.DataSource = null;
+                cboStudent.Items.Clear();
+            }
+
             if (status.Contains("Pending"))
             {
                 try
