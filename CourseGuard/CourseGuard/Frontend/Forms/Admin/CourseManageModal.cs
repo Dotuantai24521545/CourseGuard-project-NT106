@@ -24,6 +24,7 @@ namespace CourseGuard.Frontend.Forms.Admin
         private List<UserModel> _allStudents = new List<UserModel>();
         private HashSet<int> _pendingStudentIds = new HashSet<int>();
         private int _studentLoadVersion = 0;
+        private bool _studentActionRunning;
 
         private DarkDatePicker customDtpStartDate = null!;
         private DarkDatePicker customDtpEndDate = null!;
@@ -666,14 +667,17 @@ namespace CourseGuard.Frontend.Forms.Admin
             bool isPendingSelected = cboStudent.SelectedValue is int sid
                 && sid > 0
                 && _pendingStudentIds.Contains(sid);
-            btnRemoveStudent.Enabled = isPendingSelected;
+            btnRemoveStudent.Enabled = !_studentActionRunning && isPendingSelected;
+            btnApproveStudent.Enabled = !_studentActionRunning && cboStudent.SelectedValue is int studentId && studentId > 0;
         }
 
         private async void btnApproveStudent_Click(object? sender, EventArgs e)
         {
-            if (cboStudent.SelectedValue is int sid && sid > 0)
+            if (!_studentActionRunning && cboStudent.SelectedValue is int sid && sid > 0)
             {
                 string filterStatus = cboRegStatus.SelectedItem?.ToString() ?? "Pending";
+                _studentActionRunning = true;
+                UpdateStudentActionButtons();
                 try
                 {
                     bool updated;
@@ -724,13 +728,20 @@ namespace CourseGuard.Frontend.Forms.Admin
                         MessageBoxButtons.OK,
                         MessageBoxIcon.Error);
                 }
+                finally
+                {
+                    _studentActionRunning = false;
+                    if (!IsDisposed) UpdateStudentActionButtons();
+                }
             }
         }
 
         private async void btnRemoveStudent_Click(object? sender, EventArgs e)
         {
-            if (cboStudent.SelectedValue is int sid && sid > 0)
+            if (!_studentActionRunning && cboStudent.SelectedValue is int sid && _pendingStudentIds.Contains(sid))
             {
+                _studentActionRunning = true;
+                UpdateStudentActionButtons();
                 try
                 {
                     bool rejected = await Task.Run(
@@ -748,6 +759,11 @@ namespace CourseGuard.Frontend.Forms.Admin
                         "Lỗi",
                         MessageBoxButtons.OK,
                         MessageBoxIcon.Error);
+                }
+                finally
+                {
+                    _studentActionRunning = false;
+                    if (!IsDisposed) UpdateStudentActionButtons();
                 }
             }
         }
