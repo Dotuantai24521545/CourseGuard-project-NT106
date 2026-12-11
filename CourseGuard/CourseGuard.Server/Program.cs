@@ -28,15 +28,14 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
     o.SlidingExpiration = false;
     o.Events.OnRedirectToLogin = ctx => { ctx.Response.StatusCode = 401; return Task.CompletedTask; };
     o.Events.OnRedirectToAccessDenied = ctx => { ctx.Response.StatusCode = 403; return Task.CompletedTask; };
-    o.Events.OnValidatePrincipal = ctx =>
+    o.Events.OnValidatePrincipal = async ctx =>
     {
         var id = int.Parse(ctx.Principal!.FindFirstValue(ClaimTypes.NameIdentifier)!);
-        var user = ctx.HttpContext.RequestServices.GetRequiredService<CourseGuardDbContext>().GetUserById(id);
+        var user = await ctx.HttpContext.RequestServices.GetRequiredService<CourseGuardDbContext>().GetUserByIdAsync(id, ctx.HttpContext.RequestAborted);
         if (user is null || !string.Equals(user.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase)
             || user.LockoutUntil > DateTime.Now || user.TempPasswordExpiresAt < DateTime.Now
             || ctx.Principal!.FindFirstValue("password_version") != Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(user.PasswordHash)))
             || user.Role.ToUpperInvariant() != ctx.Principal!.FindFirstValue(ClaimTypes.Role)) ctx.RejectPrincipal();
-        return Task.CompletedTask;
     };
 });
 builder.Services.AddAuthorization();
