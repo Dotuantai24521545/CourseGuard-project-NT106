@@ -1422,7 +1422,9 @@ namespace CourseGuard.Backend.Data
 
         private void EnsureTeacherSchema()
         {
-            using var connection = _dbContext.CreateConnection();
+            CourseGuardDbContext.EnsureSchemaOnce(_dbContext.ConnectionCacheKey, "teacher_schema", () =>
+            {
+                using var connection = _dbContext.CreateConnection();
             connection.Open();
             using (var command = new NpgsqlCommand(@"
                 ALTER TABLE courses
@@ -1726,6 +1728,7 @@ namespace CourseGuard.Backend.Data
 
                 CREATE INDEX IF NOT EXISTS idx_student_hidden_results_student ON student_hidden_results(student_id);", connection))
                 command.ExecuteNonQuery();
+            });
         }
 
         private static int Count(NpgsqlConnection connection, string sql, int teacherId)

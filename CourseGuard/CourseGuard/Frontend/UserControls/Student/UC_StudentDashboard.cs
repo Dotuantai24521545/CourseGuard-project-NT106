@@ -5,6 +5,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using CourseGuard.Backend.Data;
 using CourseGuard.Backend.Models;
@@ -14,7 +15,7 @@ using CourseGuard.Frontend.Theme;
 
 namespace CourseGuard.Frontend.UserControls.Student
 {
-    public partial class UC_StudentDashboard : UserControl
+    public partial class UC_StudentDashboard : UserControl, IThemeAware
     {
         private readonly CourseGuardDbContext _dbContext = new("");
         private readonly NotificationRepository _notificationRepository = new();
@@ -30,6 +31,7 @@ namespace CourseGuard.Frontend.UserControls.Student
         private RoundedPanel _noticeBody = null!;
         private Label _noticeEmptyLabel = null!;
         private FlowLayoutPanel _activityList = null!;
+        private bool? _lastCompactMode;
 
         public event EventHandler<OverviewActionItem>? ActionNavigationRequested;
 
@@ -45,49 +47,76 @@ namespace CourseGuard.Frontend.UserControls.Student
             this.ShowSkeleton(SkeletonType.StudentOverviewDashboard);
             try
             {
-                DashboardData data = await System.Threading.Tasks.Task.Run(LoadDashboardData);
+                DashboardData data = await LoadDashboardDataAsync();
+                if (IsDisposed || Disposing) return;
                 ApplyDashboardData(data);
             }
             catch (Exception ex)
             {
-                ApplyDashboardData(DashboardData.Error($"Không thể tải dữ liệu: {ex.Message}"));
+                if (!IsDisposed && !Disposing)
+                    ApplyDashboardData(DashboardData.Error($"Không thể tải dữ liệu: {ex.Message}"));
             }
             finally
             {
-                this.HideSkeleton();
+                if (!IsDisposed && !Disposing)
+                    this.HideSkeleton();
             }
         }
 
-        private DashboardData LoadDashboardData()
+        private async Task<DashboardData> LoadDashboardDataAsync()
         {
             int userId = UserSessionContext.CurrentUserId ?? 0;
             if (userId <= 0)
                 return DashboardData.Error("Không xác định được tài khoản học sinh.");
 
-            int courseCount = ActivityDisplayHelper.SafeMetricCount(() => _dbContext.CountActiveEnrollments(userId));
-            List<StudentExamListItemModel> availableExams = ActivityDisplayHelper.SafeList(() => _dbContext.GetAvailableExamsForStudent(userId));
+            DateTime now = DateTime.Now;
+            DateTime tomorrow = now.AddHours(24);
+
+            var courseCountTask = Task.Run(() => ActivityDisplayHelper.SafeMetricCount(() => _dbContext.CountActiveEnrollments(userId)));
+            var availableExamsTask = Task.Run(() => ActivityDisplayHelper.SafeList(() => _dbContext.GetAvailableExamsForStudent(userId)));
+            var completedExamCountTask = Task.Run(() => ActivityDisplayHelper.SafeMetricCount(() => _dbContext.CountCompletedExamsForStudent(userId)));
+            var averageScoreTask = Task.Run(() => ActivityDisplayHelper.SafeAverageScore(() => _dbContext.GetStudentExamAverageScore(userId)));
+            var allNotificationsTask = Task.Run(() => ActivityDisplayHelper.SafeList(() => _notificationRepository.LoadByUserId(userId)));
+            var logsTask = Task.Run(() => ActivityDisplayHelper.SafeList(() => _dbContext.GetRecentUserActivitiesByUser(userId, 8)));
+            var enrollmentsTask = Task.Run(() => ActivityDisplayHelper.SafeList(() => _dbContext.GetEnrollmentsByStudent(userId)));
+            var urgentDeadlinesTask = Task.Run(() => ActivityDisplayHelper.SafeList(() => _dbContext.GetUpcomingDeadlines(userId, now, tomorrow)));
+            var onlineSessionsTask = Task.Run(() => ActivityDisplayHelper.SafeList(() => _dbContext.GetStudentOnlineSessions(userId)));
+            var chatCoursesTask = Task.Run(() => ActivityDisplayHelper.SafeList(() => _dbContext.GetChatCoursesForUser(userId)));
+
+            await Task.WhenAll(
+                courseCountTask,
+                availableExamsTask,
+                completedExamCountTask,
+                averageScoreTask,
+                allNotificationsTask,
+                logsTask,
+                enrollmentsTask,
+                urgentDeadlinesTask,
+                onlineSessionsTask,
+                chatCoursesTask);
+
+            int courseCount = courseCountTask.Result;
+            List<StudentExamListItemModel> availableExams = availableExamsTask.Result;
             List<StudentExamListItemModel> openExams = availableExams.Where(exam => exam.IsOpen).ToList();
             int openOrUpcomingExamCount = availableExams.Count;
-            int completedExamCount = ActivityDisplayHelper.SafeMetricCount(() => _dbContext.CountCompletedExamsForStudent(userId));
-            double? averageScore = ActivityDisplayHelper.SafeAverageScore(() => _dbContext.GetStudentExamAverageScore(userId));
+            int completedExamCount = completedExamCountTask.Result;
+            double? averageScore = averageScoreTask.Result;
 
-            List<NotificationModel> allNotifications = ActivityDisplayHelper.SafeList(() => _notificationRepository.LoadByUserId(userId));
+            List<NotificationModel> allNotifications = allNotificationsTask.Result;
             List<NotificationModel> notifications = allNotifications
                 .OrderByDescending(n => n.CreatedAt)
                 .Take(6)
                 .ToList();
             int unreadNotificationCount = allNotifications.Count(n => !n.IsRead);
 
-            List<RecentUserActivityModel> logs = ActivityDisplayHelper.SafeList(() => _dbContext.GetRecentUserActivitiesByUser(userId, 8));
-            List<EnrollmentModel> enrollments = ActivityDisplayHelper.SafeList(() => _dbContext.GetEnrollmentsByStudent(userId));
-            DateTime now = DateTime.Now;
-            DateTime tomorrow = now.AddHours(24);
-            List<DeadlineReminderItem> urgentDeadlines = ActivityDisplayHelper.SafeList(() => _dbContext.GetUpcomingDeadlines(userId, now, tomorrow));
-            List<StudentScheduleItemModel> todayClasses = ActivityDisplayHelper.SafeList(() => _dbContext.GetStudentOnlineSessions(userId)
+            List<RecentUserActivityModel> logs = logsTask.Result;
+            List<EnrollmentModel> enrollments = enrollmentsTask.Result;
+            List<DeadlineReminderItem> urgentDeadlines = urgentDeadlinesTask.Result;
+            List<StudentScheduleItemModel> todayClasses = onlineSessionsTask.Result
                 .Where(s => s.StartTime.HasValue && s.StartTime.Value.Date == now.Date)
                 .OrderBy(s => s.StartTime)
-                .ToList());
-            List<ChatCourseModel> unreadChatCourses = ActivityDisplayHelper.SafeList(() => _dbContext.GetChatCoursesForUser(userId))
+                .ToList();
+            List<ChatCourseModel> unreadChatCourses = chatCoursesTask.Result
                 .Where(course => course.UnreadCount > 0)
                 .ToList();
             int unreadChatCount = unreadChatCourses.Sum(course => course.UnreadCount);
@@ -358,7 +387,7 @@ namespace CourseGuard.Frontend.UserControls.Student
 
         private void BindIndicators(IEnumerable<OverviewIndicatorItem> indicators)
         {
-            _indicatorStrip.Controls.Clear();
+            ClearAndDisposeControls(_indicatorStrip.Controls);
             foreach (OverviewIndicatorItem item in indicators)
                 _indicatorStrip.Controls.Add(CreateIndicatorPill(item));
         }
@@ -402,7 +431,7 @@ namespace CourseGuard.Frontend.UserControls.Student
         private void BindNextActions(IEnumerable<OverviewActionItem> actions)
         {
             _nextActionList.SuspendLayout();
-            _nextActionList.Controls.Clear();
+            ClearAndDisposeControls(_nextActionList.Controls);
 
             foreach (OverviewActionItem item in actions.Take(4))
                 _nextActionList.Controls.Add(CreateActionRow(item));
@@ -608,7 +637,7 @@ namespace CourseGuard.Frontend.UserControls.Student
         private void BindActivities(DashboardData data)
         {
             _activityList.SuspendLayout();
-            _activityList.Controls.Clear();
+            ClearAndDisposeControls(_activityList.Controls);
 
             if (!string.IsNullOrWhiteSpace(data.ErrorMessage))
             {
@@ -697,7 +726,19 @@ namespace CourseGuard.Frontend.UserControls.Student
             };
         }
 
+        public void ApplyTheme()
+        {
+            ApplyCustomSurfaces();
+        }
+
         private void ApplyAcademicStyle()
+        {
+            ApplyCustomSurfaces();
+            AppColors.ApplyTheme(this);
+            dgvRecentNotices.ClearSelection();
+        }
+
+        private void ApplyCustomSurfaces()
         {
             BackColor = AppColors.BgBase;
             if (_rootGrid != null)
@@ -709,12 +750,11 @@ namespace CourseGuard.Frontend.UserControls.Student
 
             foreach (RoundedPanel panel in new[] { _actionPanel, _contextPanel, _noticePanel, _activityPanel })
             {
+                if (panel == null) continue;
                 panel.FillColor = AppColors.BgCard;
                 panel.BorderColor = AppColors.Border;
-                panel.Invalidate();
             }
 
-            AppColors.ApplyTheme(this);
             lblTitle.ForeColor = AppColors.TextPrimary;
             lblRecentNotices.ForeColor = AppColors.TextPrimary;
             if (_noticeEmptyLabel != null && dgvRecentNotices.Visible)
@@ -725,18 +765,28 @@ namespace CourseGuard.Frontend.UserControls.Student
                     ? AppColors.BgCard
                     : (AppColors.IsDarkMode ? AppColors.BgCardHover : ColorTranslator.FromHtml("#F8FAFC"));
                 _noticeBody.BorderColor = dgvRecentNotices.Visible ? Color.Transparent : AppColors.Border;
-                _noticeBody.Invalidate();
             }
-            dgvRecentNotices.ClearSelection();
+        }
+
+        private static void ClearAndDisposeControls(Control.ControlCollection controls)
+        {
+            Control[] old = controls.Cast<Control>().ToArray();
+            controls.Clear();
+            foreach (Control c in old)
+                c.Dispose();
         }
 
         private void UC_StudentDashboard_Resize(object? sender, EventArgs e)
         {
             bool compact = Width < 980;
-            _contentGrid.ColumnCount = compact ? 1 : 2;
-            _rootGrid.RowStyles[1].Height = 64f;
+            if (_lastCompactMode != compact)
+            {
+                _lastCompactMode = compact;
+                _contentGrid.ColumnCount = compact ? 1 : 2;
+                _rootGrid.RowStyles[1].Height = 64f;
+                RebuildContentGrid(compact);
+            }
 
-            RebuildContentGrid(compact);
             ResizeActionItems();
             ResizeActivityItems();
         }

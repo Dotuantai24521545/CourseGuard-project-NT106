@@ -40,8 +40,9 @@ namespace CourseGuard.Frontend.Theme
             _input.LostFocus += (_, _) => ApplyTheme();
         }
 
-        public void ApplyTheme()
+        public override void ApplyTheme()
         {
+            base.ApplyTheme();
             FillColor = AppColors.IsDarkMode ? AppColors.BgInput : ColorTranslator.FromHtml("#F8FAFC");
             BorderColor = CurrentBorderColor();
             _input.BackColor = FillColor;

@@ -29,9 +29,12 @@ namespace CourseGuard.Frontend.Theme
         public bool IsHeading { get; }
     }
 
-    public class SidebarPanel : UserControl
+    public class SidebarPanel : UserControl, IThemeAware
     {
         public event EventHandler<string>? NavItemClicked;
+
+        private static readonly StringFormat SfCenter = new() { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+        private static readonly StringFormat SfLeft = new() { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center };
 
         private const int ExpandedWidth = 200;
         private const int CollapsedWidth = 64;
@@ -102,6 +105,11 @@ namespace CourseGuard.Frontend.Theme
                 _chatUnreadCount = normalized;
                 Invalidate();
             }
+        }
+
+        public void ApplyTheme()
+        {
+            BackColor = AppColors.BgSidebar;
         }
 
         protected override void OnPaintBackground(PaintEventArgs e)
@@ -291,9 +299,6 @@ namespace CourseGuard.Frontend.Theme
             using (SolidBrush activeIndicatorBrush = new SolidBrush(AppColors.SidebarActiveIndicator))
             using (SolidBrush logoutHoverTextBrush = new SolidBrush(AppColors.SidebarLogoutHoverText))
             {
-                StringFormat sfCenter = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-                StringFormat sfLeft = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center };
-
                 // 1. Toggle Button
                 Rectangle toggleRect = new Rectangle(10, 15, Width - 20, 30);
                 if (_hoverToggle) GraphicsHelpers.FillRoundedRect(g, toggleRect, 6, AppColors.SidebarItemHover);
@@ -306,7 +311,7 @@ namespace CourseGuard.Frontend.Theme
                 }
                 else
                 {
-                    g.DrawString(toggleIcon, AppFonts.Body, textSecondary, new RectangleF(0, 15, Width, 30), sfCenter);
+                    g.DrawString(toggleIcon, AppFonts.Body, textSecondary, new RectangleF(0, 15, Width, 30), SfCenter);
                 }
 
                 // 2. Nav Items
@@ -330,8 +335,7 @@ namespace CourseGuard.Frontend.Theme
                             g.FillRectangle(headingAccent, headingBgRect.X, headingBgRect.Y + 7, 3, Math.Max(8, headingBgRect.Height - 14));
 
                             Rectangle headingRect = new Rectangle(20, itemRect.Y, Width - 32, itemHeight);
-                            using Font headingFont = AppFonts.Semibold(10f);
-                            g.DrawString(item.Label.ToUpperInvariant(), headingFont, headingText, headingRect, sfLeft);
+                            g.DrawString(item.Label.ToUpperInvariant(), AppFonts.Semibold(10f), headingText, headingRect, SfLeft);
                         }
                         navY += itemHeight;
                         continue;
@@ -365,7 +369,7 @@ namespace CourseGuard.Frontend.Theme
                     if (drawLabels)
                     {
                         Rectangle textRect = new Rectangle(iconRect.Right, itemRect.Y, Width - iconRect.Right, itemHeight);
-                        g.DrawString(item.Label, AppFonts.Button, labelBrush, textRect, sfLeft);
+                        g.DrawString(item.Label, AppFonts.Button, labelBrush, textRect, SfLeft);
                     }
 
                     if (IsChatNavItem(iconKey) && _chatUnreadCount > 0)
@@ -398,7 +402,7 @@ namespace CourseGuard.Frontend.Theme
                 if (drawLabels)
                 {
                     Rectangle textRect = new Rectangle(logoutIconRect.Right, logoutRect.Y, Width - logoutIconRect.Right, _itemHeight);
-                    g.DrawString("Đăng xuất", AppFonts.Button, logoutTextBrush, textRect, sfLeft);
+                    g.DrawString("Đăng xuất", AppFonts.Button, logoutTextBrush, textRect, SfLeft);
                 }
             }
         }

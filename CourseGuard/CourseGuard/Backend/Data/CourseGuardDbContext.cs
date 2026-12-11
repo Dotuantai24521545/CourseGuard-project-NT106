@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Data;
 using System.Threading;
 using System.Threading.Tasks;
@@ -16,7 +17,43 @@ namespace CourseGuard.Backend.Data
     /// </summary>
     public class CourseGuardDbContext : IDeadlineReminderStore
     {
+        private static readonly ConcurrentDictionary<string, object> SchemaInitLocks = new(StringComparer.Ordinal);
+        private static readonly ConcurrentDictionary<string, bool> SchemaInitCompleted = new(StringComparer.Ordinal);
         private readonly string _connectionString;
+
+        internal string ConnectionCacheKey => _connectionString;
+
+        internal static void EnsureSchemaOnce(NpgsqlConnection connection, string schemaKey, Action ensureAction)
+        {
+            string key = $"{connection.DataSource}|{connection.Database}|{schemaKey}";
+            if (SchemaInitCompleted.ContainsKey(key))
+                return;
+
+            lock (SchemaInitLocks.GetOrAdd(key, _ => new object()))
+            {
+                if (SchemaInitCompleted.ContainsKey(key))
+                    return;
+
+                ensureAction();
+                SchemaInitCompleted[key] = true;
+            }
+        }
+
+        internal static void EnsureSchemaOnce(string connectionKey, string schemaKey, Action ensureAction)
+        {
+            string key = $"{connectionKey}|{schemaKey}";
+            if (SchemaInitCompleted.ContainsKey(key))
+                return;
+
+            lock (SchemaInitLocks.GetOrAdd(key, _ => new object()))
+            {
+                if (SchemaInitCompleted.ContainsKey(key))
+                    return;
+
+                ensureAction();
+                SchemaInitCompleted[key] = true;
+            }
+        }
 
         public CourseGuardDbContext(string connectionString)
         {
@@ -47,7 +84,9 @@ namespace CourseGuard.Backend.Data
 
         private static void EnsureUserSecuritySchema(NpgsqlConnection connection)
         {
-            const string sql = @"
+            EnsureSchemaOnce(connection, "user_security", () =>
+            {
+                const string sql = @"
                 ALTER TABLE users
                     ADD COLUMN IF NOT EXISTS temp_password_expires_at TIMESTAMP,
                     ADD COLUMN IF NOT EXISTS failed_attempts INT DEFAULT 0,
@@ -59,16 +98,19 @@ namespace CourseGuard.Backend.Data
                     ON users (temp_password_expires_at)
                     WHERE temp_password_expires_at IS NOT NULL;";
 
-            using var command = new NpgsqlCommand(sql, connection);
-            command.ExecuteNonQuery();
+                using var command = new NpgsqlCommand(sql, connection);
+                command.ExecuteNonQuery();
 
-            EnsureStudentProfileSchema(connection);
-            EnsureTeacherProfileSchema(connection);
+                EnsureStudentProfileSchema(connection);
+                EnsureTeacherProfileSchema(connection);
+            });
         }
 
         private static void EnsureTeacherProfileSchema(NpgsqlConnection connection)
         {
-            const string sql = @"
+            EnsureSchemaOnce(connection, "teacher_profile", () =>
+            {
+                const string sql = @"
                 CREATE TABLE IF NOT EXISTS teacher_profiles (
                     user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
                     teacher_code VARCHAR(32) UNIQUE NOT NULL,
@@ -90,8 +132,9 @@ namespace CourseGuard.Backend.Data
                 WHERE UPPER(r.name) = 'TEACHER'
                 ON CONFLICT (user_id) DO NOTHING;";
 
-            using var command = new NpgsqlCommand(sql, connection);
-            command.ExecuteNonQuery();
+                using var command = new NpgsqlCommand(sql, connection);
+                command.ExecuteNonQuery();
+            });
         }
 
         private static UserModel ReadUser(NpgsqlDataReader reader, int tempPasswordExpiresAtIndex, int? avatarPathIndex = null)
@@ -124,9 +167,11 @@ namespace CourseGuard.Backend.Data
 
         public void EnsureCourseWorkflowSchema()
         {
-            using var connection = CreateConnection();
-            connection.Open();
-            using var command = new NpgsqlCommand(@"
+            EnsureSchemaOnce(ConnectionCacheKey, "course_workflow", () =>
+            {
+                using var connection = CreateConnection();
+                connection.Open();
+                using var command = new NpgsqlCommand(@"
                 ALTER TABLE courses
                     ADD COLUMN IF NOT EXISTS rejection_reason TEXT,
                     ADD COLUMN IF NOT EXISTS teaching_days VARCHAR(255),
@@ -169,7 +214,8 @@ namespace CourseGuard.Backend.Data
 
                 ALTER TABLE VIOLATIONS DROP CONSTRAINT IF EXISTS violations_user_id_fkey;
                 ALTER TABLE VIOLATIONS ADD CONSTRAINT violations_user_id_fkey FOREIGN KEY (user_id) REFERENCES USERS(id) ON DELETE CASCADE;", connection);
-            command.ExecuteNonQuery();
+                command.ExecuteNonQuery();
+            });
         }
 
         // Updated direct query method to include all fields
@@ -420,7 +466,9 @@ namespace CourseGuard.Backend.Data
 
         private static void EnsureStudentProfileSchema(NpgsqlConnection connection)
         {
-            const string sql = @"
+            EnsureSchemaOnce(connection, "student_profile", () =>
+            {
+                const string sql = @"
                 CREATE TABLE IF NOT EXISTS student_profiles (
                     user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
                     phone TEXT,
@@ -433,8 +481,9 @@ namespace CourseGuard.Backend.Data
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 );";
 
-            using var command = new NpgsqlCommand(sql, connection);
-            command.ExecuteNonQuery();
+                using var command = new NpgsqlCommand(sql, connection);
+                command.ExecuteNonQuery();
+            });
         }
 
         public StudentProfileModel? GetStudentProfile(int userId)
@@ -553,7 +602,9 @@ namespace CourseGuard.Backend.Data
 
         private static void EnsureStudentScoreSchema(NpgsqlConnection connection)
         {
-            const string createTable = @"
+            EnsureSchemaOnce(connection, "student_score", () =>
+            {
+                const string createTable = @"
                 CREATE TABLE IF NOT EXISTS public.student_scores (
                     id      BIGSERIAL PRIMARY KEY,
                     mssv    TEXT   NOT NULL UNIQUE,
@@ -563,8 +614,9 @@ namespace CourseGuard.Backend.Data
                     diem_ck FLOAT8 NOT NULL DEFAULT 0
                 );";
 
-            using var command = new NpgsqlCommand(createTable, connection);
-            command.ExecuteNonQuery();
+                using var command = new NpgsqlCommand(createTable, connection);
+                command.ExecuteNonQuery();
+            });
         }
 
         private static bool TableExists(NpgsqlConnection connection, string tableName)
@@ -585,17 +637,19 @@ namespace CourseGuard.Backend.Data
 
         private static void EnsureQuestionBankMetadataSchema(NpgsqlConnection connection)
         {
-            if (TableExists(connection, "exams"))
+            EnsureSchemaOnce(connection, "question_bank_metadata", () =>
             {
-                using var examCommand = new NpgsqlCommand(@"
+                if (TableExists(connection, "exams"))
+                {
+                    using var examCommand = new NpgsqlCommand(@"
                     ALTER TABLE exams
                         ADD COLUMN IF NOT EXISTS max_violations INT NOT NULL DEFAULT 0;", connection);
-                examCommand.ExecuteNonQuery();
-            }
+                    examCommand.ExecuteNonQuery();
+                }
 
-            if (TableExists(connection, "exam_questions"))
-            {
-                const string snapshotSql = @"
+                if (TableExists(connection, "exam_questions"))
+                {
+                    const string snapshotSql = @"
                     ALTER TABLE exam_questions
                         ADD COLUMN IF NOT EXISTS difficulty VARCHAR(10) NOT NULL DEFAULT 'MEDIUM',
                         ADD COLUMN IF NOT EXISTS chapter VARCHAR(100),
@@ -619,13 +673,13 @@ namespace CourseGuard.Backend.Data
                     CREATE INDEX IF NOT EXISTS idx_exam_questions_difficulty ON exam_questions(difficulty);
                     CREATE INDEX IF NOT EXISTS idx_exam_questions_chapter ON exam_questions(chapter) WHERE chapter IS NOT NULL;";
 
-                using var snapshotCommand = new NpgsqlCommand(snapshotSql, connection);
-                snapshotCommand.ExecuteNonQuery();
-            }
+                    using var snapshotCommand = new NpgsqlCommand(snapshotSql, connection);
+                    snapshotCommand.ExecuteNonQuery();
+                }
 
-            if (TableExists(connection, "questions"))
-            {
-                const string questionSql = @"
+                if (TableExists(connection, "questions"))
+                {
+                    const string questionSql = @"
                     ALTER TABLE questions
                         ADD COLUMN IF NOT EXISTS difficulty VARCHAR(10) NOT NULL DEFAULT 'MEDIUM',
                         ADD COLUMN IF NOT EXISTS chapter VARCHAR(100),
@@ -649,13 +703,13 @@ namespace CourseGuard.Backend.Data
                     CREATE INDEX IF NOT EXISTS idx_questions_course_difficulty ON questions(course_id, difficulty);
                     CREATE INDEX IF NOT EXISTS idx_questions_course_chapter ON questions(course_id, chapter) WHERE chapter IS NOT NULL;";
 
-                using var questionCommand = new NpgsqlCommand(questionSql, connection);
-                questionCommand.ExecuteNonQuery();
-            }
+                    using var questionCommand = new NpgsqlCommand(questionSql, connection);
+                    questionCommand.ExecuteNonQuery();
+                }
 
-            if (TableExists(connection, "violations"))
-            {
-                const string violationSql = @"
+                if (TableExists(connection, "violations"))
+                {
+                    const string violationSql = @"
                     ALTER TABLE violations
                         ADD COLUMN IF NOT EXISTS severity VARCHAR(10) NOT NULL DEFAULT 'MEDIUM',
                         ADD COLUMN IF NOT EXISTS action_taken VARCHAR(50),
@@ -670,9 +724,10 @@ namespace CourseGuard.Backend.Data
                         END IF;
                     END $$;";
 
-                using var violationCommand = new NpgsqlCommand(violationSql, connection);
-                violationCommand.ExecuteNonQuery();
-            }
+                    using var violationCommand = new NpgsqlCommand(violationSql, connection);
+                    violationCommand.ExecuteNonQuery();
+                }
+            });
         }
 
         public int CountActiveEnrollments(int studentId)
@@ -1294,10 +1349,12 @@ namespace CourseGuard.Backend.Data
 
         private static void EnsureStudentHiddenResultsSchema(NpgsqlConnection connection)
         {
-            if (!TableExists(connection, "users") || !TableExists(connection, "exam_attempts"))
-                return;
+            EnsureSchemaOnce(connection, "student_hidden_results", () =>
+            {
+                if (!TableExists(connection, "users") || !TableExists(connection, "exam_attempts"))
+                    return;
 
-            using var command = new NpgsqlCommand(@"
+                using var command = new NpgsqlCommand(@"
                 CREATE TABLE IF NOT EXISTS student_hidden_results (
                     student_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                     attempt_id INT NOT NULL REFERENCES exam_attempts(id) ON DELETE CASCADE,
@@ -1306,7 +1363,8 @@ namespace CourseGuard.Backend.Data
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_student_hidden_results_student ON student_hidden_results(student_id);", connection);
-            command.ExecuteNonQuery();
+                command.ExecuteNonQuery();
+            });
         }
 
         public StudentExamReviewModel? GetStudentExamReview(int studentId, int attemptId)
@@ -1637,10 +1695,12 @@ namespace CourseGuard.Backend.Data
 
         private static void EnsureStudentExamTakingSchema(NpgsqlConnection connection)
         {
-            if (!TableExists(connection, "exam_attempts") || !TableExists(connection, "exam_questions"))
-                return;
+            EnsureSchemaOnce(connection, "student_exam_taking", () =>
+            {
+                if (!TableExists(connection, "exam_attempts") || !TableExists(connection, "exam_questions"))
+                    return;
 
-            using var command = new NpgsqlCommand(@"
+                using var command = new NpgsqlCommand(@"
                 CREATE TABLE IF NOT EXISTS exam_attempt_answers (
                     attempt_id INT NOT NULL REFERENCES exam_attempts(id) ON DELETE CASCADE,
                     exam_question_id INT NOT NULL REFERENCES exam_questions(id) ON DELETE CASCADE,
@@ -1653,7 +1713,8 @@ namespace CourseGuard.Backend.Data
 
                 CREATE INDEX IF NOT EXISTS idx_exam_attempt_answers_attempt ON exam_attempt_answers(attempt_id);
                 CREATE INDEX IF NOT EXISTS idx_exam_attempt_answers_question ON exam_attempt_answers(exam_question_id);", connection);
-            command.ExecuteNonQuery();
+                command.ExecuteNonQuery();
+            });
         }
 
         private static int GetExistingInProgressAttempt(NpgsqlConnection connection, NpgsqlTransaction transaction, int studentId, int examId)
@@ -2345,6 +2406,36 @@ namespace CourseGuard.Backend.Data
 
             using var reader = command.ExecuteReader();
             if (reader.Read())
+            {
+                return ReadUser(reader, tempPasswordExpiresAtIndex: 7, avatarPathIndex: 8);
+            }
+
+            return null;
+        }
+
+        public async Task<UserModel?> GetUserByIdAsync(int userId, CancellationToken cancellationToken = default)
+        {
+#if !COURSEGUARD_SERVER
+            if (ServerApiClient.Enabled)
+                return await ServerApiClient.GetAsync<UserModel?>("api/me", cancellationToken).ConfigureAwait(false);
+#endif
+            await using var connection = CreateConnection();
+            await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+            EnsureUserSecuritySchema(connection);
+
+            const string query = @"SELECT u.id, u.username, u.password_hash, u.full_name, u.email, r.name as role, u.status,
+                                   u.temp_password_expires_at,
+                                   '' AS avatar_path,
+                                   u.failed_attempts, u.lockout_until, u.mfa_otp, u.mfa_otp_expires_at
+                                   FROM USERS u
+                                   JOIN ROLES r ON u.role_id = r.id
+                                   WHERE u.id = @id";
+
+            await using var command = new NpgsqlCommand(query, connection);
+            command.Parameters.AddWithValue("@id", userId);
+
+            await using var reader = await command.ExecuteReaderAsync(CommandBehavior.SingleRow, cancellationToken).ConfigureAwait(false);
+            if (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
                 return ReadUser(reader, tempPasswordExpiresAtIndex: 7, avatarPathIndex: 8);
             }
@@ -3090,7 +3181,9 @@ namespace CourseGuard.Backend.Data
 
         private static void EnsureChatSchema(NpgsqlConnection connection)
         {
-            const string sql = @"
+            EnsureSchemaOnce(connection, "chat", () =>
+            {
+                const string sql = @"
                 CREATE TABLE IF NOT EXISTS MESSAGES (
                     ID SERIAL PRIMARY KEY,
                     COURSE_ID INT NOT NULL,
@@ -3123,12 +3216,12 @@ namespace CourseGuard.Backend.Data
                     FOREIGN KEY (LAST_READ_MESSAGE_ID) REFERENCES MESSAGES(ID) ON DELETE SET NULL
                 );";
 
-            using var cmd = new NpgsqlCommand(sql, connection);
-            cmd.ExecuteNonQuery();
+                using var cmd = new NpgsqlCommand(sql, connection);
+                cmd.ExecuteNonQuery();
 
-            try
-            {
-                const string publicationSql = @"
+                try
+                {
+                    const string publicationSql = @"
                     DO $$
                     BEGIN
                         IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
@@ -3140,13 +3233,14 @@ namespace CourseGuard.Backend.Data
                             END IF;
                         END IF;
                     END $$;";
-                using var pubCmd = new NpgsqlCommand(publicationSql, connection);
-                pubCmd.ExecuteNonQuery();
-            }
-            catch
-            {
-                // Bỏ qua lỗi phân quyền trong môi trường DB bị hạn chế
-            }
+                    using var pubCmd = new NpgsqlCommand(publicationSql, connection);
+                    pubCmd.ExecuteNonQuery();
+                }
+                catch
+                {
+                    // Bỏ qua lỗi phân quyền trong môi trường DB bị hạn chế
+                }
+            });
         }
 
         public List<ChatCourseModel> GetChatCoursesForUser(int userId)
@@ -4485,7 +4579,9 @@ namespace CourseGuard.Backend.Data
 
         private static void EnsurePollSchema(NpgsqlConnection connection)
         {
-            const string sql = @"
+            EnsureSchemaOnce(connection, "poll", () =>
+            {
+                const string sql = @"
                 CREATE TABLE IF NOT EXISTS POLLS (
                     ID SERIAL PRIMARY KEY,
                     COURSE_ID INT NOT NULL REFERENCES COURSES(ID) ON DELETE CASCADE,
@@ -4540,13 +4636,16 @@ namespace CourseGuard.Backend.Data
                     ON MESSAGES(POLL_ID, MESSAGE_TYPE, SENT_AT DESC)
                     WHERE MESSAGE_TYPE = 'POLL_BUMP';";
 
-            using var command = new NpgsqlCommand(sql, connection);
-            command.ExecuteNonQuery();
+                using var command = new NpgsqlCommand(sql, connection);
+                command.ExecuteNonQuery();
+            });
         }
 
         private static void EnsureAuditLogSchema(NpgsqlConnection connection)
         {
-            const string sql = @"
+            EnsureSchemaOnce(connection, "audit_log", () =>
+            {
+                const string sql = @"
                 CREATE TABLE IF NOT EXISTS AUDIT_LOGS (
                     ID SERIAL PRIMARY KEY,
                     USER_ID INT NULL,
@@ -4558,13 +4657,16 @@ namespace CourseGuard.Backend.Data
                 ALTER TABLE AUDIT_LOGS ADD COLUMN IF NOT EXISTS DETAILS TEXT;
                 ALTER TABLE AUDIT_LOGS ADD COLUMN IF NOT EXISTS IP_ADDRESS VARCHAR(50);";
 
-            using var cmd = new NpgsqlCommand(sql, connection);
-            cmd.ExecuteNonQuery();
+                using var cmd = new NpgsqlCommand(sql, connection);
+                cmd.ExecuteNonQuery();
+            });
         }
 
         private static void EnsureLoginDailyStatsSchema(NpgsqlConnection connection)
         {
-            const string sql = @"
+            EnsureSchemaOnce(connection, "login_daily_stats", () =>
+            {
+                const string sql = @"
                 CREATE TABLE IF NOT EXISTS LOGIN_DAILY_STATS (
                     STAT_DATE DATE PRIMARY KEY,
                     LOGIN_COUNT INT NOT NULL DEFAULT 0,
@@ -4573,8 +4675,9 @@ namespace CourseGuard.Backend.Data
                 CREATE INDEX IF NOT EXISTS IDX_LOGIN_DAILY_STATS_DATE
                     ON LOGIN_DAILY_STATS (STAT_DATE DESC);";
 
-            using var cmd = new NpgsqlCommand(sql, connection);
-            cmd.ExecuteNonQuery();
+                using var cmd = new NpgsqlCommand(sql, connection);
+                cmd.ExecuteNonQuery();
+            });
         }
 
         private static void UpsertTodayLoginStats(NpgsqlConnection connection)
@@ -5152,7 +5255,9 @@ namespace CourseGuard.Backend.Data
 
         private static void EnsureDeadlineReminderSchema(NpgsqlConnection connection)
         {
-            const string sql = @"
+            EnsureSchemaOnce(connection, "deadline_reminder", () =>
+            {
+                const string sql = @"
                 CREATE TABLE IF NOT EXISTS deadline_reminders_sent (
                     user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                     source_type VARCHAR(32) NOT NULL,
@@ -5174,8 +5279,9 @@ namespace CourseGuard.Backend.Data
                 DELETE FROM deadline_reminders_sent
                 WHERE sent_at < CURRENT_TIMESTAMP - INTERVAL '7 days';";
 
-            using var command = new NpgsqlCommand(sql, connection);
-            command.ExecuteNonQuery();
+                using var command = new NpgsqlCommand(sql, connection);
+                command.ExecuteNonQuery();
+            });
         }
 
         public int CreateDeadlineReminderNotification(

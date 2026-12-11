@@ -71,32 +71,40 @@ namespace CourseGuard.Frontend.Theme
             combo.ForeColor = useSidebarChrome ? AppColors.SidebarTextPrimary : AppColors.TextPrimary;
             combo.Cursor = Cursors.Hand;
 
-            combo.DrawItem -= Combo_DrawItem;
-            combo.DrawItem += Combo_DrawItem;
-            combo.DropDown -= Combo_DropDown;
-            combo.DropDown += Combo_DropDown;
-            combo.KeyDown -= Combo_KeyDown;
-            combo.MouseDown -= Combo_MouseDown;
-            combo.MouseEnter -= Combo_MouseEnter;
-            combo.MouseLeave -= Combo_MouseLeave;
-            combo.GotFocus -= Combo_FocusChanged;
-            combo.LostFocus -= Combo_FocusChanged;
-            combo.SizeChanged -= Combo_SizeChanged;
-            combo.SizeChanged += Combo_SizeChanged;
-            combo.MouseEnter += Combo_MouseEnter;
-            combo.MouseLeave += Combo_MouseLeave;
-            combo.GotFocus += Combo_FocusChanged;
-            combo.LostFocus += Combo_FocusChanged;
-
-            state.Attach(combo);
-
-            if (state.UseCustomPopup)
+            if (!state.IsStyled)
             {
-                combo.KeyDown += Combo_KeyDown;
-                combo.MouseDown += Combo_MouseDown;
+                state.IsStyled = true;
+                combo.DrawItem -= Combo_DrawItem;
+                combo.DrawItem += Combo_DrawItem;
+                combo.DropDown -= Combo_DropDown;
+                combo.DropDown += Combo_DropDown;
+                combo.KeyDown -= Combo_KeyDown;
+                combo.MouseDown -= Combo_MouseDown;
+                combo.MouseEnter -= Combo_MouseEnter;
+                combo.MouseLeave -= Combo_MouseLeave;
+                combo.GotFocus -= Combo_FocusChanged;
+                combo.LostFocus -= Combo_FocusChanged;
+                combo.SizeChanged -= Combo_SizeChanged;
+                combo.SizeChanged += Combo_SizeChanged;
+                combo.MouseEnter += Combo_MouseEnter;
+                combo.MouseLeave += Combo_MouseLeave;
+                combo.GotFocus += Combo_FocusChanged;
+                combo.LostFocus += Combo_FocusChanged;
+
+                state.Attach(combo);
+
+                if (state.UseCustomPopup)
+                {
+                    combo.KeyDown += Combo_KeyDown;
+                    combo.MouseDown += Combo_MouseDown;
+                }
             }
 
-            ApplyComboRegion(combo);
+            if (state.LastRegionSize != combo.Size)
+            {
+                ApplyComboRegion(combo);
+                state.LastRegionSize = combo.Size;
+            }
         }
 
         private static Color ToNativeBackColor(Color preferred, Color fallback)
@@ -356,6 +364,18 @@ namespace CourseGuard.Frontend.Theme
                 state.LastCloseTick = System.Environment.TickCount64;
                 state.IsOpen = false;
                 combo.Invalidate();
+                if (!menu.IsDisposed && menu.IsHandleCreated)
+                {
+                    menu.BeginInvoke(new MethodInvoker(() =>
+                    {
+                        if (!menu.IsDisposed)
+                            menu.Dispose();
+                    }));
+                }
+                else if (!menu.IsDisposed)
+                {
+                    menu.Dispose();
+                }
             };
 
             if (!combo.IsDisposed && combo.IsHandleCreated && !menu.IsDisposed)
@@ -404,6 +424,8 @@ namespace CourseGuard.Frontend.Theme
         {
             private ComboBoxPainter? _painter;
 
+            public bool IsStyled { get; set; }
+            public Size LastRegionSize { get; set; }
             public bool UseCustomPopup { get; set; }
             public bool IsOpen { get; set; }
             public bool IsHovered { get; set; }

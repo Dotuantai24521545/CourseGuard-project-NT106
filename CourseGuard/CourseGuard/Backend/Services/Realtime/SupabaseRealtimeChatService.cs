@@ -30,6 +30,13 @@ namespace CourseGuard.Backend.Services.Realtime
 
         public void Start()
         {
+            string? supabaseUrl = AppEnvironment.GetOptional("SUPABASE_URL");
+            string? anonKey = AppEnvironment.GetOptional("SUPABASE_ANON_KEY");
+            if (string.IsNullOrWhiteSpace(supabaseUrl) || string.IsNullOrWhiteSpace(anonKey))
+            {
+                return;
+            }
+
             lock (_lock)
             {
                 if (_isRunning)

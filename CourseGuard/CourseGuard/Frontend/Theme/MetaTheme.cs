@@ -9,6 +9,7 @@
  * Usage: MetaTheme.Colors.FormBg, MetaTheme.Fonts.BodyMd(), MetaTheme.Radius.Full, etc.
  */
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -146,25 +147,33 @@ namespace CourseGuard.Frontend.Theme
                 ? "Segoe UI Semibold"
                 : Family;
 
+            private static readonly ConcurrentDictionary<(string, float, FontStyle), Font> FontCache = new();
+
+            private static Font GetOrCreate(string family, float size)
+            {
+                return FontCache.GetOrAdd((family, size, FontStyle.Regular),
+                    static key => new Font(key.Item1, key.Item2, key.Item3));
+            }
+
             // ── Heading hierarchy ───────────────────────────────────
-            public static Font HeroDisplay()  => new Font(EmphasisFamily, 28f, FontStyle.Regular);
-            public static Font DisplayLg()    => new Font(EmphasisFamily, 22f, FontStyle.Regular);
-            public static Font HeadingLg()    => new Font(EmphasisFamily, 18f, FontStyle.Regular);
-            public static Font HeadingMd()    => new Font(EmphasisFamily, 14f, FontStyle.Regular);
-            public static Font HeadingSm()    => new Font(EmphasisFamily, 12f, FontStyle.Regular);
+            public static Font HeroDisplay()  => GetOrCreate(EmphasisFamily, 28f);
+            public static Font DisplayLg()    => GetOrCreate(EmphasisFamily, 22f);
+            public static Font HeadingLg()    => GetOrCreate(EmphasisFamily, 18f);
+            public static Font HeadingMd()    => GetOrCreate(EmphasisFamily, 14f);
+            public static Font HeadingSm()    => GetOrCreate(EmphasisFamily, 12f);
 
             // ── Body + Subtitle ─────────────────────────────────────
-            public static Font SubtitleLg()   => new Font(EmphasisFamily, 11f, FontStyle.Regular);
-            public static Font SubtitleMd()   => new Font(Family, 11f, FontStyle.Regular);
-            public static Font BodyMd()       => new Font(Family, 10f, FontStyle.Regular);
-            public static Font BodyMdBold()   => new Font(EmphasisFamily, 10f, FontStyle.Regular);
-            public static Font BodySm()       => new Font(Family, 9f,  FontStyle.Regular);
-            public static Font BodySmBold()   => new Font(EmphasisFamily, 9f,  FontStyle.Regular);
+            public static Font SubtitleLg()   => GetOrCreate(EmphasisFamily, 11f);
+            public static Font SubtitleMd()   => GetOrCreate(Family, 11f);
+            public static Font BodyMd()       => GetOrCreate(Family, 10f);
+            public static Font BodyMdBold()   => GetOrCreate(EmphasisFamily, 10f);
+            public static Font BodySm()       => GetOrCreate(Family, 9f);
+            public static Font BodySmBold()   => GetOrCreate(EmphasisFamily, 9f);
 
             // ── Micro ───────────────────────────────────────────────
-            public static Font CaptionBold()  => new Font(EmphasisFamily, 8f,  FontStyle.Regular);
-            public static Font Caption()      => new Font(Family, 8f,  FontStyle.Regular);
-            public static Font ButtonMd()     => new Font(EmphasisFamily, 10f, FontStyle.Regular);
+            public static Font CaptionBold()  => GetOrCreate(EmphasisFamily, 8f);
+            public static Font Caption()      => GetOrCreate(Family, 8f);
+            public static Font ButtonMd()     => GetOrCreate(EmphasisFamily, 10f);
         }
 
         // ═══════════════════════════════════════════════════════════════
@@ -215,17 +224,6 @@ namespace CourseGuard.Frontend.Theme
         public static void StyleGrid(DataGridView grid)
         {
             DashboardGridStyler.Apply(grid);
-            grid.CellPainting -= Grid_CellPainting;
-            grid.CellPainting += Grid_CellPainting;
-        }
-
-        private static void Grid_CellPainting(object? sender, DataGridViewCellPaintingEventArgs e)
-        {
-            if (e.Graphics != null)
-            {
-                e.Graphics.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
-                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            }
         }
 
         /// <summary>
@@ -400,7 +398,7 @@ namespace CourseGuard.Frontend.Theme
             {
                 string text = cb.Items[e.Index]?.ToString() ?? "";
                 
-                StringFormat sf = new StringFormat
+                using StringFormat sf = new StringFormat
                 {
                     LineAlignment = StringAlignment.Center,
                     Alignment = StringAlignment.Near,
@@ -519,6 +517,7 @@ namespace CourseGuard.Frontend.Theme
         private static void ApplyRoundedRegion(Panel panel, int radius)
         {
             if (panel.Width <= 0 || panel.Height <= 0) return;
+            panel.Region?.Dispose();
             using GraphicsPath path = CreateRoundedRect(new Rectangle(0, 0, panel.Width, panel.Height), radius);
             panel.Region = new Region(path);
         }

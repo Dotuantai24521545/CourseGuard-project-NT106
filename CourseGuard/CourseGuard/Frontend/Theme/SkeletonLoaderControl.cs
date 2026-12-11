@@ -625,6 +625,9 @@ namespace CourseGuard.Frontend.Theme
         private readonly System.Windows.Forms.Timer _animationTimer;
         private int _shimmerX;
         private SkeletonType _skeletonType = SkeletonType.TableWithToolbar;
+        private SkeletonTemplate? _cachedTemplate;
+        private Size _cachedTemplateSize;
+        private SkeletonType _cachedTemplateType;
 
         [DefaultValue(SkeletonType.TableWithToolbar)]
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -650,7 +653,7 @@ namespace CourseGuard.Frontend.Theme
             Dock = DockStyle.Fill;
             BackColor = GetSkeletonPageBackground();
 
-            _animationTimer = new System.Windows.Forms.Timer { Interval = 16 };
+            _animationTimer = new System.Windows.Forms.Timer { Interval = 33 };
             _animationTimer.Tick += AnimationTimer_Tick;
         }
 
@@ -721,8 +724,14 @@ namespace CourseGuard.Frontend.Theme
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             e.Graphics.Clear(GetSkeletonPageBackground());
 
-            SkeletonTemplate template = SkeletonTemplateFactory.Create(_skeletonType, ClientRectangle);
-            foreach (SkeletonShape shape in template.Shapes)
+            if (_cachedTemplate == null || _cachedTemplateSize != ClientSize || _cachedTemplateType != _skeletonType)
+            {
+                _cachedTemplate = SkeletonTemplateFactory.Create(_skeletonType, ClientRectangle);
+                _cachedTemplateSize = ClientSize;
+                _cachedTemplateType = _skeletonType;
+            }
+
+            foreach (SkeletonShape shape in _cachedTemplate.Shapes)
                 DrawShape(e.Graphics, shape);
         }
 

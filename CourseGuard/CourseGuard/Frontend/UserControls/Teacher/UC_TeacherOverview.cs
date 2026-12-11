@@ -15,7 +15,7 @@ using CourseGuard.Frontend.Theme;
 
 namespace CourseGuard.Frontend.UserControls.Teacher
 {
-    public partial class UC_TeacherOverview : UserControl
+    public partial class UC_TeacherOverview : UserControl, IThemeAware
     {
         private readonly int _teacherId;
         private readonly CourseGuardDbContext _dbContext = new("");
@@ -34,6 +34,7 @@ namespace CourseGuard.Frontend.UserControls.Teacher
         private DataGridView _notificationGrid = null!;
         private Label _noticeEmptyLabel = null!;
         private FlowLayoutPanel _activityList = null!;
+        private bool? _lastCompactMode;
 
         public event EventHandler<OverviewActionItem>? ActionNavigationRequested;
 
@@ -50,26 +51,38 @@ namespace CourseGuard.Frontend.UserControls.Teacher
             this.ShowSkeleton(SkeletonType.StudentOverviewDashboard);
             try
             {
-                OverviewData data = await Task.Run(LoadOverviewData);
+                OverviewData data = await LoadOverviewDataAsync();
+                if (IsDisposed || Disposing) return;
                 ApplyOverviewData(data);
             }
             catch (Exception ex)
             {
-                ApplyOverviewData(OverviewData.Error("Không thể tải dữ liệu: " + ex.Message));
+                if (!IsDisposed && !Disposing)
+                    ApplyOverviewData(OverviewData.Error("Không thể tải dữ liệu: " + ex.Message));
             }
             finally
             {
-                this.HideSkeleton();
+                if (!IsDisposed && !Disposing)
+                    this.HideSkeleton();
             }
         }
 
-        private OverviewData LoadOverviewData()
+        private async Task<OverviewData> LoadOverviewDataAsync()
         {
-            TeacherDashboardSummaryModel summary = _controller.GetDashboardSummary(_teacherId);
-            List<TeacherTeachingTaskModel> tasks = ActivityDisplayHelper.SafeList(() => _controller.GetTeachingTasks(_teacherId));
-            List<TeacherActiveExamSessionModel> activeSessions = ActivityDisplayHelper.SafeList(() => _controller.GetActiveExamSessions(_teacherId));
-            List<RecentUserActivityModel> auditLogs = ActivityDisplayHelper.SafeList(() => _dbContext.GetRecentUserActivitiesByUser(_teacherId, 8));
-            List<NotificationModel> notifications = ActivityDisplayHelper.SafeList(() => _notificationRepository.LoadByUserId(_teacherId));
+            var summaryTask = Task.Run(() => _controller.GetDashboardSummary(_teacherId));
+            var tasksTask = Task.Run(() => ActivityDisplayHelper.SafeList(() => _controller.GetTeachingTasks(_teacherId)));
+            var activeSessionsTask = Task.Run(() => ActivityDisplayHelper.SafeList(() => _controller.GetActiveExamSessions(_teacherId)));
+            var auditLogsTask = Task.Run(() => ActivityDisplayHelper.SafeList(() => _dbContext.GetRecentUserActivitiesByUser(_teacherId, 8)));
+            var notificationsTask = Task.Run(() => ActivityDisplayHelper.SafeList(() => _notificationRepository.LoadByUserId(_teacherId)));
+            var chatCoursesTask = Task.Run(() => ActivityDisplayHelper.SafeList(() => _dbContext.GetChatCoursesForUser(_teacherId)));
+
+            await Task.WhenAll(summaryTask, tasksTask, activeSessionsTask, auditLogsTask, notificationsTask, chatCoursesTask);
+
+            TeacherDashboardSummaryModel summary = summaryTask.Result;
+            List<TeacherTeachingTaskModel> tasks = tasksTask.Result;
+            List<TeacherActiveExamSessionModel> activeSessions = activeSessionsTask.Result;
+            List<RecentUserActivityModel> auditLogs = auditLogsTask.Result;
+            List<NotificationModel> notifications = notificationsTask.Result;
             List<TeacherTeachingTaskModel> requiredTasks = tasks
                 .Where(t => t.RequiresAction)
                 .OrderBy(t => t.DueAt ?? DateTime.MaxValue)
@@ -82,7 +95,7 @@ namespace CourseGuard.Frontend.UserControls.Teacher
                 .Where(t => !t.RequiresAction && t.DueAt.HasValue)
                 .OrderBy(t => t.DueAt)
                 .FirstOrDefault();
-            List<ChatCourseModel> unreadChatCourses = ActivityDisplayHelper.SafeList(() => _dbContext.GetChatCoursesForUser(_teacherId))
+            List<ChatCourseModel> unreadChatCourses = chatCoursesTask.Result
                 .Where(course => course.UnreadCount > 0)
                 .ToList();
             int unreadChatCount = unreadChatCourses.Sum(course => course.UnreadCount);
@@ -323,12 +336,12 @@ namespace CourseGuard.Frontend.UserControls.Teacher
             BindNextActions(data.NextActions);
             BindTeachingTasks(data);
             BindActivities(data);
-            ApplyTheme();
+            ApplyThemeAfterDataBind();
         }
 
         private void BindIndicators(IEnumerable<OverviewIndicatorItem> indicators)
         {
-            _indicatorStrip.Controls.Clear();
+            ClearAndDisposeControls(_indicatorStrip.Controls);
             foreach (OverviewIndicatorItem item in indicators)
                 _indicatorStrip.Controls.Add(CreateIndicatorPill(item));
         }
@@ -645,7 +658,21 @@ namespace CourseGuard.Frontend.UserControls.Teacher
             }
         }
 
-        private void ApplyTheme()
+        public void ApplyTheme()
+        {
+            ApplyCustomSurfaces();
+            TeacherTabChrome.StyleGrid(_notificationGrid);
+        }
+
+        private void ApplyThemeAfterDataBind()
+        {
+            ApplyCustomSurfaces();
+            TeacherTabChrome.StyleGrid(_notificationGrid);
+            AppColors.ApplyTheme(this);
+            _notificationGrid.ClearSelection();
+        }
+
+        private void ApplyCustomSurfaces()
         {
             BackColor = AppColors.BgBase;
             _rootGrid.BackColor = AppColors.BgBase;
@@ -656,19 +683,32 @@ namespace CourseGuard.Frontend.UserControls.Teacher
             {
                 panel.FillColor = AppColors.BgCard;
                 panel.BorderColor = AppColors.Border;
-                panel.Invalidate();
             }
-            TeacherTabChrome.StyleGrid(_notificationGrid);
-            AppColors.ApplyTheme(this);
-            _notificationGrid.ClearSelection();
+            if (_noticeBody != null)
+            {
+                _noticeBody.FillColor = AppColors.IsDarkMode ? AppColors.BgCardHover : ColorTranslator.FromHtml("#F8FAFC");
+                _noticeBody.BorderColor = AppColors.Border;
+            }
+        }
+
+        private static void ClearAndDisposeControls(Control.ControlCollection controls)
+        {
+            Control[] old = controls.Cast<Control>().ToArray();
+            controls.Clear();
+            foreach (Control c in old)
+                c.Dispose();
         }
 
         private void UC_TeacherOverview_Resize(object? sender, EventArgs e)
         {
             bool compact = Width < 980;
-            _contentGrid.ColumnCount = compact ? 1 : 2;
-            _rootGrid.RowStyles[1].Height = 64f;
-            RebuildContentGrid(compact);
+            if (_lastCompactMode != compact)
+            {
+                _lastCompactMode = compact;
+                _contentGrid.ColumnCount = compact ? 1 : 2;
+                _rootGrid.RowStyles[1].Height = 64f;
+                RebuildContentGrid(compact);
+            }
             ResizeActionItems();
             ResizeActivityItems();
         }

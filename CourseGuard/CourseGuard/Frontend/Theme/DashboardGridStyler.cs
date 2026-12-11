@@ -1,12 +1,17 @@
 using System.Drawing;
+using System.Reflection;
 using System.Windows.Forms;
 
 namespace CourseGuard.Frontend.Theme
 {
     internal static class DashboardGridStyler
     {
+        private static readonly PropertyInfo? DoubleBufferedProp =
+            typeof(DataGridView).GetProperty("DoubleBuffered", BindingFlags.Instance | BindingFlags.NonPublic);
+
         public static void Apply(DataGridView grid)
         {
+            DoubleBufferedProp?.SetValue(grid, true, null);
             Color headerBg = AppColors.IsDarkMode
                 ? ColorTranslator.FromHtml("#181827")
                 : ColorTranslator.FromHtml("#EEF2F7");
@@ -64,7 +69,6 @@ namespace CourseGuard.Frontend.Theme
             grid.RowHeadersDefaultCellStyle.ForeColor = AppColors.TextSecondary;
             grid.RowHeadersDefaultCellStyle.SelectionBackColor = headerBg;
             grid.RowHeadersDefaultCellStyle.SelectionForeColor = AppColors.TextPrimary;
-            grid.Invalidate();
         }
     }
 }
