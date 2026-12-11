@@ -832,6 +832,38 @@ Run("course workspace chat and action grid keep prototype sizing", () =>
         "course action card descriptions must be allowed to wrap instead of being clipped on one line");
 });
 
+Run("chat refresh rotates through more than five open polls", () =>
+{
+    Exception? failure = null;
+    var thread = new Thread(() =>
+    {
+        try
+        {
+            using var messages = new ChatMessageListControl();
+            messages.SetMessages(Enumerable.Range(1, 6).Select(id => new ChatMessageModel
+            {
+                Id = id,
+                MessageType = "POLL",
+                PollId = id,
+                Poll = new PollModel { Id = id }
+            }), 99);
+            var first = messages.GetOpenPollMessageIds(5);
+            AssertTrue(first.SequenceEqual(new[] { 6, 5, 4, 3, 2 }), "first batch should contain the five newest polls");
+            var next = messages.GetOpenPollMessageIds(5, first[^1]);
+            AssertTrue(next.SequenceEqual(new[] { 1, 6, 5, 4, 3 }), "next batch should reach the oldest poll before wrapping");
+        }
+        catch (Exception ex)
+        {
+            failure = ex;
+        }
+    });
+    thread.SetApartmentState(ApartmentState.STA);
+    thread.Start();
+    thread.Join();
+    if (failure != null)
+        throw new InvalidOperationException(failure.Message, failure);
+});
+
 Run("course chat message list reserves scrollbar gutter for right avatars", () =>
 {
     Exception? failure = null;

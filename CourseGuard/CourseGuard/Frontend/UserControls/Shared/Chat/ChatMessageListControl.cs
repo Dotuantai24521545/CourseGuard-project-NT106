@@ -363,13 +363,14 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
         }
 
         /// <summary>Message ids of the newest open polls on screen that are not waiting for a vote/close.</summary>
-        public IReadOnlyList<int> GetOpenPollMessageIds(int max)
+        public IReadOnlyList<int> GetOpenPollMessageIds(int max, int? previousMessageId = null)
         {
             return _panel.Controls.OfType<PollBubbleControl>()
                 .Where(bubble => !bubble.IsPollClosed && !bubble.IsActionPending)
                 .GroupBy(bubble => bubble.PollId)
                 .Select(group => group.Min(bubble => bubble.MessageId))
-                .OrderByDescending(id => id)
+                .OrderBy(id => previousMessageId.HasValue && id >= previousMessageId.Value)
+                .ThenByDescending(id => id)
                 .Take(Math.Max(0, max))
                 .ToList();
         }

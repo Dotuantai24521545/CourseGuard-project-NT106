@@ -22,7 +22,7 @@ Environment.SetEnvironmentVariable("SMTP_PASS", "");
 var requests = new List<string>();
 var worker = Task.Run(async () =>
 {
-    for (int i = 0; i < 14; i++)
+    for (int i = 0; i < 15; i++)
     {
         var ctx = await listener.GetContextAsync();
         using var reader = new StreamReader(ctx.Request.InputStream);
@@ -56,6 +56,9 @@ var worker = Task.Run(async () =>
                 if (ctx.Request.Cookies["CourseGuard.Session"]?.Value != "test-session") throw new Exception("Session cookie missing");
                 if (body.Contains("senderId", StringComparison.OrdinalIgnoreCase) || body.Contains("userId", StringComparison.OrdinalIgnoreCase)) throw new Exception("Client controls sender identity");
                 output = "{\"id\":17,\"courseId\":7,\"senderId\":42,\"content\":\"hello\"}"; break;
+            case "/api/me/password":
+                ctx.Response.StatusCode = 400;
+                output = "{\"error\":\"Old password is incorrect.\"}"; break;
             case "/api/auth/logout": output = "{}"; break;
             case "/api/auth/register":
                 if (body.Contains("role", StringComparison.OrdinalIgnoreCase) || body.Contains("status", StringComparison.OrdinalIgnoreCase)) throw new Exception("Client registration controls privileges");
@@ -124,7 +127,10 @@ if (filteredUsers.Count != 1 || filteredUsers[0].Username != "alice_sv")
     throw new Exception("Admin user search filtering failed on API flow");
 Console.WriteLine("PASS admin user search filters username, fullName, and email asynchronously");
 
+if (auth.ChangePassword(42, "wrong-old", "New-Test123!") || auth.LastErrorMessage != "Old password is incorrect.")
+    throw new Exception("Password rejection should reach the profile as a validation message");
+Console.WriteLine("PASS rejected password change reports the server validation message");
 await ServerApiClient.LogoutAsync();
 await worker.WaitAsync(TimeSpan.FromSeconds(10));
-if (ServerApiClient.CurrentUser != null || requests.Count != 14) throw new Exception("Session not cleared");
+if (ServerApiClient.CurrentUser != null || requests.Count != 15) throw new Exception("Session not cleared");
 Console.WriteLine("PASS logout calls server and clears local identity");

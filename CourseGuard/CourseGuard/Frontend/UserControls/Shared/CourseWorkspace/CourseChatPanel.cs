@@ -43,6 +43,7 @@ namespace CourseGuard.Frontend.UserControls.Shared.CourseWorkspace
         // other refresh (about 4 seconds) to show other people's votes.
         private const int MaxPollsRefreshedPerTick = 5;
         private int _pollRefreshTick;
+        private int? _lastRefreshedPollMessageId;
         // Set after creating a poll: the next new messages scroll the list to the bottom.
         private bool _scrollToBottomOnNextMessages;
         private readonly CancellationTokenSource _chatRefreshLifetime = new();
@@ -137,6 +138,7 @@ namespace CourseGuard.Frontend.UserControls.Shared.CourseWorkspace
             cancellationToken.ThrowIfCancellationRequested();
             var (loadGeneration, loadCts) = BeginCourseMessageLoad(cancellationToken);
             _selectedCourseId = courseId;
+            _lastRefreshedPollMessageId = null;
             _hasLoadedInitialMessages = false;
             // Opening a course again re-checks access, so a student approved in the meantime can chat right away.
             ApplyChatAccessState(0);
@@ -1244,7 +1246,7 @@ namespace CourseGuard.Frontend.UserControls.Shared.CourseWorkspace
                 return;
             }
 
-            foreach (int messageId in _messageList.GetOpenPollMessageIds(MaxPollsRefreshedPerTick))
+            foreach (int messageId in _messageList.GetOpenPollMessageIds(MaxPollsRefreshedPerTick, _lastRefreshedPollMessageId))
             {
                 // "After id - 1, limit 1" returns exactly this message, with the current counts.
                 List<ChatMessageModel> latest = await _chatController.GetMessagesAfterAsync(userId, courseId, messageId - 1, 1, cancellationToken);
@@ -1257,6 +1259,7 @@ namespace CourseGuard.Frontend.UserControls.Shared.CourseWorkspace
                     return;
                 }
 
+                _lastRefreshedPollMessageId = messageId;
                 ChatMessageModel? poll = latest.FirstOrDefault(message => message.Id == messageId);
                 if (poll?.Poll != null)
                 {
