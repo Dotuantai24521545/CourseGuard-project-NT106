@@ -14,7 +14,9 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Drawing;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace CourseGuard.Frontend.Theme
@@ -69,6 +71,17 @@ namespace CourseGuard.Frontend.Theme
             public static readonly Color BarInactive  = ColorTranslator.FromHtml("#252535");
             public static readonly Color HeatmapOff   = ColorTranslator.FromHtml("#252535");
             public static readonly Color ProgressTrack= ColorTranslator.FromHtml("#16161A");
+
+            // Accent & Sidebar (cached)
+            public static readonly Color AccentBlue           = ColorTranslator.FromHtml("#60A5FA");
+            public static readonly Color AccentHover          = ColorTranslator.FromHtml("#3B82F6");
+            public static readonly Color AccentPressed        = ColorTranslator.FromHtml("#2563EB");
+            public static readonly Color AccentSoft           = Color.FromArgb(36, 96, 165, 250);
+            public static readonly Color SidebarHeadingText   = ColorTranslator.FromHtml("#E0F2FE");
+            public static readonly Color SidebarHeadingBg     = Color.FromArgb(28, 96, 165, 250);
+            public static readonly Color SidebarItemHover     = BgCardHover;
+            public static readonly Color SidebarLogoutHoverBg = BgCardHover;
+            public static readonly Color ActionBorder         = Color.FromArgb(50, 50, 70);
         }
 
         // ═══════════════════════════════════════════════════════════════
@@ -101,6 +114,30 @@ namespace CourseGuard.Frontend.Theme
             public static readonly Color BarInactive  = ColorTranslator.FromHtml("#E2E8F0");
             public static readonly Color HeatmapOff   = ColorTranslator.FromHtml("#F1F5F9");
             public static readonly Color ProgressTrack= ColorTranslator.FromHtml("#E2E8F0");
+
+            // Accent & Sidebar (cached)
+            public static readonly Color AccentBlue             = ColorTranslator.FromHtml("#2563EB");
+            public static readonly Color AccentHover            = ColorTranslator.FromHtml("#1D4ED8");
+            public static readonly Color AccentPressed          = ColorTranslator.FromHtml("#1E40AF");
+            public static readonly Color AccentSoft             = Color.FromArgb(28, 37, 99, 235);
+            public static readonly Color SidebarTextSecondary   = ColorTranslator.FromHtml("#DBEAFE");
+            public static readonly Color SidebarTextMuted       = ColorTranslator.FromHtml("#BFDBFE");
+            public static readonly Color SidebarHeadingBg       = Color.FromArgb(36, 255, 255, 255);
+            public static readonly Color SidebarItemHover       = Color.FromArgb(38, 255, 255, 255);
+            public static readonly Color SidebarLogoutHoverBg   = Color.FromArgb(42, 255, 255, 255);
+            public static readonly Color ActionBorder           = Color.FromArgb(203, 213, 225);
+            public static readonly Color SecondaryHoverBg       = ColorTranslator.FromHtml("#EEF2F7");
+            public static readonly Color SecondaryFallbackBg    = Color.FromArgb(241, 245, 249);
+            public static readonly Color SecondaryFallbackHover = Color.FromArgb(226, 232, 240);
+        }
+
+        private static class Shared
+        {
+            public static readonly Color SuccessHover = ColorTranslator.FromHtml("#16A34A");
+            public static readonly Color SuccessDown  = ColorTranslator.FromHtml("#15803D");
+            public static readonly Color DangerHover  = Color.FromArgb(220, 38, 38);
+            public static readonly Color DangerDown   = Color.FromArgb(185, 28, 28);
+            public static readonly Color DangerAlt    = Color.FromArgb(239, 68, 68);
         }
 
         // ═══════════════════════════════════════════════════════════════
@@ -108,10 +145,10 @@ namespace CourseGuard.Frontend.Theme
         // ═══════════════════════════════════════════════════════════════
 
         // Accent: richer in light mode, calmer in dark mode.
-        public static Color AccentBlue     => _isDarkMode ? ColorTranslator.FromHtml("#60A5FA") : ColorTranslator.FromHtml("#2563EB");
-        public static Color AccentHover    => _isDarkMode ? ColorTranslator.FromHtml("#3B82F6") : ColorTranslator.FromHtml("#1D4ED8");
-        public static Color AccentPressed  => _isDarkMode ? ColorTranslator.FromHtml("#2563EB") : ColorTranslator.FromHtml("#1E40AF");
-        public static Color AccentSoft     => _isDarkMode ? Color.FromArgb(36, 96, 165, 250) : Color.FromArgb(28, 37, 99, 235);
+        public static Color AccentBlue     => _isDarkMode ? Dark.AccentBlue    : Light.AccentBlue;
+        public static Color AccentHover    => _isDarkMode ? Dark.AccentHover   : Light.AccentHover;
+        public static Color AccentPressed  => _isDarkMode ? Dark.AccentPressed : Light.AccentPressed;
+        public static Color AccentSoft     => _isDarkMode ? Dark.AccentSoft    : Light.AccentSoft;
 
         // Status
         public static readonly Color Success        = ColorTranslator.FromHtml("#22C55E");
@@ -163,22 +200,22 @@ namespace CourseGuard.Frontend.Theme
             : Color.White;
         public static Color SidebarTextSecondary => _isDarkMode
             ? TextSecondary
-            : ColorTranslator.FromHtml("#DBEAFE");
+            : Light.SidebarTextSecondary;
         public static Color SidebarTextMuted => _isDarkMode
             ? TextMuted
-            : ColorTranslator.FromHtml("#BFDBFE");
+            : Light.SidebarTextMuted;
         public static Color SidebarHeadingText => _isDarkMode
-            ? ColorTranslator.FromHtml("#E0F2FE")
+            ? Dark.SidebarHeadingText
             : Color.White;
         public static Color SidebarHeadingAccent => _isDarkMode
             ? AccentBlue
             : Color.White;
         public static Color SidebarHeadingBg => _isDarkMode
-            ? Color.FromArgb(28, 96, 165, 250)
-            : Color.FromArgb(36, 255, 255, 255);
+            ? Dark.SidebarHeadingBg
+            : Light.SidebarHeadingBg;
         public static Color SidebarItemHover => _isDarkMode
-            ? BgCardHover
-            : Color.FromArgb(38, 255, 255, 255);
+            ? Dark.SidebarItemHover
+            : Light.SidebarItemHover;
         public static Color SidebarItemActive => _isDarkMode
             ? AccentSoft
             : AccentHover;
@@ -190,13 +227,18 @@ namespace CourseGuard.Frontend.Theme
             : Color.White;
         public static Color SidebarLogoutText => _isDarkMode
             ? TextSecondary
-            : ColorTranslator.FromHtml("#DBEAFE");
+            : Light.SidebarTextSecondary;
         public static Color SidebarLogoutHoverText => _isDarkMode
             ? Danger
             : Color.White;
         public static Color SidebarLogoutHoverBg => _isDarkMode
-            ? BgCardHover
-            : Color.FromArgb(42, 255, 255, 255);
+            ? Dark.SidebarLogoutHoverBg
+            : Light.SidebarLogoutHoverBg;
+
+        private const int WmSetRedraw = 0x000B;
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
         private static readonly Color TransparentBackColor = Color.Transparent;
 
@@ -210,8 +252,44 @@ namespace CourseGuard.Frontend.Theme
         /// </summary>
         public static void ApplyTheme(Control root)
         {
-            ApplyThemeRecursive(root);
-            root.Invalidate(true);
+            if (root == null || root.IsDisposed)
+                return;
+
+            bool redrawLocked = root.IsHandleCreated;
+            if (redrawLocked)
+                SendMessage(root.Handle, WmSetRedraw, IntPtr.Zero, IntPtr.Zero);
+
+            var suspended = new List<Control>();
+            try
+            {
+                SuspendLayoutTree(root, suspended);
+                ApplyThemeRecursive(root);
+            }
+            finally
+            {
+                for (int i = suspended.Count - 1; i >= 0; i--)
+                {
+                    if (!suspended[i].IsDisposed)
+                        suspended[i].ResumeLayout(false);
+                }
+
+                if (redrawLocked && root.IsHandleCreated && !root.IsDisposed)
+                {
+                    SendMessage(root.Handle, WmSetRedraw, new IntPtr(1), IntPtr.Zero);
+                    root.Invalidate(true);
+                    root.Update();
+                }
+            }
+        }
+
+        private static void SuspendLayoutTree(Control root, List<Control> suspended)
+        {
+            root.SuspendLayout();
+            suspended.Add(root);
+            foreach (Control c in root.Controls)
+            {
+                SuspendLayoutTree(c, suspended);
+            }
         }
 
         private static void ApplyThemeRecursive(Control root)
@@ -228,30 +306,32 @@ namespace CourseGuard.Frontend.Theme
         {
             SmoothControlFont(c);
 
+            if (c is IThemeAware themeAware)
+            {
+                themeAware.ApplyTheme();
+                return;
+            }
+
             if (c.Tag?.ToString() == "custom")
             {
-                c.Invalidate();
                 return;
             }
 
             if (c is SidebarPanel sp)
             {
                 sp.BackColor = BgSidebar;
-                sp.Invalidate();
                 return;
             }
 
             if (c is TopbarPanel tp)
             {
                 tp.BackColor = BgCard;
-                tp.Invalidate();
                 return;
             }
 
             if (c is StatCard statCard)
             {
                 SetTransparentBackColor(statCard);
-                statCard.Invalidate();
                 return;
             }
 
@@ -276,7 +356,6 @@ namespace CourseGuard.Frontend.Theme
                 lb.BackColor = BgCard;
                 lb.ForeColor = TextPrimary;
                 lb.BorderStyle = BorderStyle.None;
-                lb.Invalidate();
             }
             else if (c is ComboBox cb)
             {
@@ -305,7 +384,6 @@ namespace CourseGuard.Frontend.Theme
                     pnl.BackColor = BgBase;
                 else
                     pnl.BackColor = BgCard;
-                pnl.Invalidate();
             }
             else if (c is Label lbl)
             {
@@ -337,7 +415,6 @@ namespace CourseGuard.Frontend.Theme
             {
                 uc.BackColor = BgBase;
                 uc.ForeColor = TextPrimary;
-                uc.Invalidate();
             }
         }
 
@@ -361,16 +438,13 @@ namespace CourseGuard.Frontend.Theme
             btn.FlatStyle = FlatStyle.Flat;
             btn.UseVisualStyleBackColor = false;
             btn.TextAlign = ContentAlignment.MiddleCenter;
-            SmoothControlFont(btn);
 
             // ── Action buttons with accent text color (stored in Tag) ──
             if (btn.Tag is Color accentColor)
             {
                 btn.BackColor = BgCard;
                 btn.ForeColor = accentColor;   // Preserve the unique accent
-                btn.FlatAppearance.BorderColor = IsDarkMode
-                    ? Color.FromArgb(50, 50, 70)
-                    : Color.FromArgb(203, 213, 225);
+                btn.FlatAppearance.BorderColor = IsDarkMode ? Dark.ActionBorder : Light.ActionBorder;
                 btn.FlatAppearance.BorderSize = 1;
                 btn.FlatAppearance.MouseOverBackColor = BgCardHover;
                 btn.FlatAppearance.MouseDownBackColor = BgElevated;
@@ -393,11 +467,11 @@ namespace CourseGuard.Frontend.Theme
 
             if (variant == "secondary")
             {
-                btn.BackColor = IsDarkMode ? BgCardHover : ColorTranslator.FromHtml("#F8FAFC");
+                btn.BackColor = IsDarkMode ? BgCardHover : Light.BgCardHover;
                 btn.ForeColor = TextPrimary;
                 btn.FlatAppearance.BorderColor = BorderStrong;
                 btn.FlatAppearance.BorderSize = 1;
-                btn.FlatAppearance.MouseOverBackColor = IsDarkMode ? BgElevated : ColorTranslator.FromHtml("#EEF2F7");
+                btn.FlatAppearance.MouseOverBackColor = IsDarkMode ? BgElevated : Light.SecondaryHoverBg;
                 btn.FlatAppearance.MouseDownBackColor = BgElevated;
                 btn.Cursor = Cursors.Hand;
                 return;
@@ -407,10 +481,10 @@ namespace CourseGuard.Frontend.Theme
             {
                 btn.ForeColor = Color.White;
                 btn.BackColor = Success;
-                btn.FlatAppearance.BorderColor = ColorTranslator.FromHtml("#16A34A");
+                btn.FlatAppearance.BorderColor = Shared.SuccessHover;
                 btn.FlatAppearance.BorderSize = 0;
-                btn.FlatAppearance.MouseOverBackColor = ColorTranslator.FromHtml("#16A34A");
-                btn.FlatAppearance.MouseDownBackColor = ColorTranslator.FromHtml("#15803D");
+                btn.FlatAppearance.MouseOverBackColor = Shared.SuccessHover;
+                btn.FlatAppearance.MouseDownBackColor = Shared.SuccessDown;
                 btn.Cursor = Cursors.Hand;
                 return;
             }
@@ -419,22 +493,22 @@ namespace CourseGuard.Frontend.Theme
             {
                 btn.ForeColor = Color.White;
                 btn.BackColor = Danger;
-                btn.FlatAppearance.BorderColor = Color.FromArgb(220, 38, 38);
+                btn.FlatAppearance.BorderColor = Shared.DangerHover;
                 btn.FlatAppearance.BorderSize = 0;
-                btn.FlatAppearance.MouseOverBackColor = Color.FromArgb(220, 38, 38);
-                btn.FlatAppearance.MouseDownBackColor = Color.FromArgb(185, 28, 28);
+                btn.FlatAppearance.MouseOverBackColor = Shared.DangerHover;
+                btn.FlatAppearance.MouseDownBackColor = Shared.DangerDown;
                 btn.Cursor = Cursors.Hand;
                 return;
             }
 
             // Detect button variant by current BackColor
             bool isPrimary = (btn.BackColor == AccentBlue || btn.BackColor == AccentHover || btn.BackColor == AccentPressed);
-            bool isDanger  = (btn.BackColor == Danger || btn.BackColor == Color.FromArgb(220, 38, 38) || btn.BackColor == Color.FromArgb(239, 68, 68));
+            bool isDanger  = (btn.BackColor == Danger || btn.BackColor == Shared.DangerHover || btn.BackColor == Shared.DangerAlt);
 
             if (isPrimary)
             {
                 btn.BackColor = AccentBlue;
-                btn.ForeColor = Color.FromArgb(255, 255, 255);
+                btn.ForeColor = Color.White;
                 btn.FlatAppearance.BorderColor = AccentHover;
                 btn.FlatAppearance.BorderSize = 1;
                 btn.FlatAppearance.MouseOverBackColor = AccentHover;
@@ -442,22 +516,20 @@ namespace CourseGuard.Frontend.Theme
             }
             else if (isDanger)
             {
-                btn.ForeColor = Color.FromArgb(255, 255, 255);
-                btn.BackColor = Color.FromArgb(239, 68, 68); // EF4444 (Red-500)
-                btn.FlatAppearance.BorderColor = Color.FromArgb(220, 38, 38);
+                btn.ForeColor = Color.White;
+                btn.BackColor = Shared.DangerAlt;
+                btn.FlatAppearance.BorderColor = Shared.DangerHover;
                 btn.FlatAppearance.BorderSize = 1;
-                btn.FlatAppearance.MouseOverBackColor = Color.FromArgb(220, 38, 38);
+                btn.FlatAppearance.MouseOverBackColor = Shared.DangerHover;
             }
             else
             {
                 // Secondary: visible bg + border in BOTH modes
-                btn.BackColor = IsDarkMode ? BgCard : Color.FromArgb(241, 245, 249); // slate-100 in light
+                btn.BackColor = IsDarkMode ? BgCard : Light.SecondaryFallbackBg;
                 btn.ForeColor = TextPrimary;
-                btn.FlatAppearance.BorderColor = IsDarkMode
-                    ? Color.FromArgb(50, 50, 70)
-                    : Color.FromArgb(203, 213, 225); // slate-300
+                btn.FlatAppearance.BorderColor = IsDarkMode ? Dark.ActionBorder : Light.ActionBorder;
                 btn.FlatAppearance.BorderSize = 1;
-                btn.FlatAppearance.MouseOverBackColor = IsDarkMode ? BgCardHover : Color.FromArgb(226, 232, 240); // slate-200 in light
+                btn.FlatAppearance.MouseOverBackColor = IsDarkMode ? BgCardHover : Light.SecondaryFallbackHover;
                 btn.FlatAppearance.MouseDownBackColor = BgElevated;
             }
 

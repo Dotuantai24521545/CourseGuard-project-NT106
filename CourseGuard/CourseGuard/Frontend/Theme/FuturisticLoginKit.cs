@@ -49,6 +49,8 @@ namespace CourseGuard.Frontend.Theme
         private float _t;
         private Point _mouse;
         private Image? _bgImage;
+        private Bitmap? _scaledBgImage;
+        private Size _scaledBgSize;
 
         public AnimatedFuturisticBackgroundPanel()
         {
@@ -58,17 +60,37 @@ namespace CourseGuard.Frontend.Theme
 
             LoadBackgroundImage();
 
-            _timer = new System.Windows.Forms.Timer { Interval = 16 };
+            _timer = new System.Windows.Forms.Timer { Interval = 33 };
             _timer.Tick += (_, _) =>
             {
-                _t += 0.012f;
+                _t += 0.024f;
                 StepParticles();
                 Invalidate();
             };
             _timer.Start();
 
             MouseMove += (_, e) => _mouse = e.Location;
-            Resize += (_, _) => EnsureParticles();
+            Resize += (_, _) =>
+            {
+                EnsureParticles();
+                RebuildScaledBackground();
+            };
+        }
+
+        private void RebuildScaledBackground()
+        {
+            if (_bgImage == null || Width <= 0 || Height <= 0)
+                return;
+
+            if (_scaledBgSize == Size && _scaledBgImage != null)
+                return;
+
+            _scaledBgImage?.Dispose();
+            _scaledBgImage = new Bitmap(Width, Height);
+            _scaledBgSize = Size;
+            using var g = Graphics.FromImage(_scaledBgImage);
+            g.InterpolationMode = InterpolationMode.Bilinear;
+            g.DrawImage(_bgImage, 0, 0, Width, Height);
         }
 
         private void LoadBackgroundImage()
@@ -111,6 +133,7 @@ namespace CourseGuard.Frontend.Theme
             if (disposing)
             {
                 _timer.Dispose();
+                _scaledBgImage?.Dispose();
                 _bgImage?.Dispose();
             }
             base.Dispose(disposing);
@@ -145,10 +168,17 @@ namespace CourseGuard.Frontend.Theme
         {
             g.SmoothingMode = SmoothingMode.AntiAlias;
 
-            if (_bgImage != null)
+            if (_scaledBgImage != null)
             {
-                // Draw background image to fit the container
-                g.DrawImage(_bgImage, ClientRectangle);
+                g.DrawImageUnscaled(_scaledBgImage, 0, 0);
+            }
+            else if (_bgImage != null)
+            {
+                RebuildScaledBackground();
+                if (_scaledBgImage != null)
+                    g.DrawImageUnscaled(_scaledBgImage, 0, 0);
+                else
+                    g.DrawImage(_bgImage, ClientRectangle);
             }
             else
             {
@@ -242,18 +272,22 @@ namespace CourseGuard.Frontend.Theme
             BackColor = Color.Transparent;
             Tag = "custom";
 
-            _timer = new System.Windows.Forms.Timer { Interval = 16 };
+            _timer = new System.Windows.Forms.Timer { Interval = 33 };
             _timer.Tick += (_, _) =>
             {
                 float target = _isHover ? 1f : 0f;
-                _hover = _hover + (target - _hover) * 0.10f;
-                _sweep = (_sweep + 0.02f) % 1.2f;
+                _hover = _hover + (target - _hover) * 0.18f;
+                _sweep = (_sweep + 0.04f) % 1.2f;
+                if (!_isHover && _hover < 0.01f)
+                {
+                    _hover = 0f;
+                    _timer.Stop();
+                }
                 Invalidate();
             };
-            _timer.Start();
 
-            MouseEnter += (_, _) => _isHover = true;
-            MouseLeave += (_, _) => _isHover = false;
+            MouseEnter += (_, _) => { _isHover = true; if (!_timer.Enabled) _timer.Start(); };
+            MouseLeave += (_, _) => { _isHover = false; if (!_timer.Enabled) _timer.Start(); };
         }
 
         protected override void OnPaintBackground(PaintEventArgs e)
@@ -389,17 +423,21 @@ namespace CourseGuard.Frontend.Theme
             Cursor = Cursors.Hand;
             DoubleBuffered = true;
 
-            _timer = new System.Windows.Forms.Timer { Interval = 16 };
+            _timer = new System.Windows.Forms.Timer { Interval = 33 };
             _timer.Tick += (_, _) =>
             {
-                if (_ripple > 0) _ripple *= 0.86f;
+                _ripple *= 0.78f;
+                if (_ripple <= 0.02f)
+                {
+                    _ripple = 0f;
+                    _timer.Stop();
+                }
                 Invalidate();
             };
-            _timer.Start();
 
             MouseEnter += (_, _) => { _hover = true; Invalidate(); };
             MouseLeave += (_, _) => { _hover = false; Invalidate(); };
-            MouseDown += (_, e) => { _lastClick = e.Location; _ripple = 1f; Invalidate(); };
+            MouseDown += (_, e) => { _lastClick = e.Location; _ripple = 1f; if (!_timer.Enabled) _timer.Start(); Invalidate(); };
         }
 
         protected override void Dispose(bool disposing)
@@ -436,6 +474,7 @@ namespace CourseGuard.Frontend.Theme
             // Peach color accent: #fbceb5 (RGB 251, 206, 181)
             Color peach = Color.FromArgb(251, 206, 181);
 
+            Color textColor;
             if (_hover)
             {
                 // Hover: Transparent background with peach border
@@ -443,7 +482,7 @@ namespace CourseGuard.Frontend.Theme
                 {
                     g.DrawPath(borderPen, path);
                 }
-                ForeColor = peach;
+                textColor = peach;
             }
             else
             {
@@ -452,7 +491,7 @@ namespace CourseGuard.Frontend.Theme
                 {
                     g.FillPath(fill, path);
                 }
-                ForeColor = Color.Black;
+                textColor = Color.Black;
             }
 
             // Draw ripple effect if clicked
@@ -474,7 +513,7 @@ namespace CourseGuard.Frontend.Theme
                 Text.ToUpper(),
                 Font,
                 Rectangle.Round(rect),
-                ForeColor,
+                textColor,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
         }
     }

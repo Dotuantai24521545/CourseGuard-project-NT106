@@ -22,8 +22,25 @@ namespace CourseGuard.Frontend.Theme
         Negative
     }
 
-    public class StatCard : UserControl
+    public class StatCard : UserControl, IThemeAware
     {
+        private static readonly StringFormat SfEllipsisLeft = new()
+        {
+            Alignment = StringAlignment.Near,
+            LineAlignment = StringAlignment.Center,
+            Trimming = StringTrimming.EllipsisCharacter,
+            FormatFlags = StringFormatFlags.NoWrap
+        };
+        private static readonly StringFormat SfCenter = new()
+        {
+            Alignment = StringAlignment.Center,
+            LineAlignment = StringAlignment.Center
+        };
+
+        public void ApplyTheme()
+        {
+            BackColor = Color.Transparent;
+        }
         private string _title = "Total Revenue";
         private string _value = "$48,295";
         private string _trendPercent = "Ổn định";
@@ -157,28 +174,14 @@ namespace CourseGuard.Frontend.Theme
             RectangleF statusRect = new RectangleF(textLeft, valueRect.Bottom + valueStatusGap, textWidth, statusHeight);
 
             using (SolidBrush titleBrush = new SolidBrush(AppColors.TextSecondary))
-            using (StringFormat titleFormat = new StringFormat
             {
-                Alignment = StringAlignment.Near,
-                LineAlignment = StringAlignment.Center,
-                Trimming = StringTrimming.EllipsisCharacter,
-                FormatFlags = StringFormatFlags.NoWrap
-            })
-            {
-                g.DrawString(_title, AppFonts.CardTitle, titleBrush, titleRect, titleFormat);
+                g.DrawString(_title, AppFonts.CardTitle, titleBrush, titleRect, SfEllipsisLeft);
             }
 
             using (SolidBrush valueBrush = new SolidBrush(AppColors.TextPrimary))
-            using (StringFormat valueFormat = new StringFormat
-            {
-                Alignment = StringAlignment.Near,
-                LineAlignment = StringAlignment.Center,
-                Trimming = StringTrimming.EllipsisCharacter,
-                FormatFlags = StringFormatFlags.NoWrap
-            })
             {
                 RectangleF safeValueRect = new RectangleF(valueRect.Left, valueRect.Top - 2, valueRect.Width, valueRect.Height + 6);
-                g.DrawString(_value, AppFonts.Metric, valueBrush, safeValueRect, valueFormat);
+                g.DrawString(_value, AppFonts.Metric, valueBrush, safeValueRect, SfEllipsisLeft);
             }
 
             DrawStatusText(g, statusRect);
@@ -195,31 +198,23 @@ namespace CourseGuard.Frontend.Theme
             if (_showStatusArrow && !string.IsNullOrWhiteSpace(statusText))
                 statusText = $"{(_trendUp ? "↑" : "↓")} {statusText}";
 
-            using StringFormat statusFormat = new StringFormat
-            {
-                Alignment = StringAlignment.Near,
-                LineAlignment = StringAlignment.Center,
-                Trimming = StringTrimming.EllipsisCharacter,
-                FormatFlags = StringFormatFlags.NoWrap
-            };
-
             using SolidBrush statusBrush = new SolidBrush(GetStatusColor());
             using SolidBrush mutedBrush = new SolidBrush(AppColors.TextMuted);
 
             if (string.IsNullOrWhiteSpace(statusText))
             {
-                g.DrawString(_caption, AppFonts.Caption, mutedBrush, statusRect, statusFormat);
+                g.DrawString(_caption, AppFonts.Caption, mutedBrush, statusRect, SfEllipsisLeft);
                 return;
             }
 
-            g.DrawString(statusText, AppFonts.Caption, statusBrush, statusRect, statusFormat);
+            g.DrawString(statusText, AppFonts.Caption, statusBrush, statusRect, SfEllipsisLeft);
 
             if (string.IsNullOrWhiteSpace(_caption))
                 return;
 
             float offset = g.MeasureString(statusText, AppFonts.Caption).Width + 6;
             RectangleF captionRect = new RectangleF(statusRect.Left + offset, statusRect.Top, Math.Max(0, statusRect.Width - offset), statusRect.Height);
-            g.DrawString(_caption, AppFonts.Caption, mutedBrush, captionRect, statusFormat);
+            g.DrawString(_caption, AppFonts.Caption, mutedBrush, captionRect, SfEllipsisLeft);
         }
 
         private void DrawMiniChart(Graphics g, Rectangle bounds, float[] values)
@@ -362,10 +357,8 @@ namespace CourseGuard.Frontend.Theme
                     break;
                 default:
                 {
-                    StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-                    using Font iconFont = AppFonts.Semibold(12f);
                     string fallback = string.IsNullOrWhiteSpace(iconName) ? "." : iconName[..Math.Min(iconName.Length, 2)].ToUpperInvariant();
-                    g.DrawString(fallback, iconFont, brush, bounds, sf);
+                    g.DrawString(fallback, AppFonts.Semibold(12f), brush, bounds, SfCenter);
                     break;
                 }
             }

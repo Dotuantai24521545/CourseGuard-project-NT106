@@ -62,12 +62,21 @@ namespace CourseGuard.Frontend.Theme
         public object? Payload { get; set; }
     }
 
-    public class TopbarPanel : UserControl
+    public class TopbarPanel : UserControl, IThemeAware
     {
         private const int StudentTopbarHeight = 82;
         private const int StudentActionHeight = 46;
         private const int StudentSearchHeight = 44;
         private const int SearchDropdownGap = 8;
+
+        private static readonly StringFormat SfCenter = new() { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+        private static readonly StringFormat SfLeft = new() { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center };
+        private static readonly StringFormat SfAccountName = new()
+        {
+            Alignment = StringAlignment.Center,
+            LineAlignment = StringAlignment.Center,
+            Trimming = StringTrimming.EllipsisCharacter
+        };
 
         private string _pageTitle = "Tổng quan";
         private string _breadcrumbParentTitle = string.Empty;
@@ -274,8 +283,6 @@ namespace CourseGuard.Frontend.Theme
                 GraphicsHelpers.DrawPathBorder(g, topbarPath, AppColors.Border, 1f);
             }
 
-            LayoutSearchBox();
-
             if (_useStudentTopbar)
             {
                 PaintStudentTopbar(g);
@@ -287,33 +294,28 @@ namespace CourseGuard.Frontend.Theme
             using (SolidBrush textMuted = new SolidBrush(AppColors.TextMuted))
             using (SolidBrush accentBrush = new SolidBrush(AppColors.AccentBlue))
             {
-                StringFormat sfCenter = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-                StringFormat sfLeft = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center };
-
                 // 2. Left side: Logo + Brand
                 Rectangle logoRect = new Rectangle(20, 10, 40, 40);
                 GraphicsHelpers.FillRoundedRect(g, logoRect, 8, AppColors.AccentBlue);
-                using (Font logoFont = AppFonts.Semibold(16f))
+                Font logoFont = AppFonts.Semibold(16f);
                 using (SolidBrush whiteBrush = new SolidBrush(Color.White))
                 {
-                    g.DrawString("C", logoFont, whiteBrush, logoRect, sfCenter);
+                    g.DrawString("C", logoFont, whiteBrush, logoRect, SfCenter);
                 }
                 
                 // Brand Name
                 float brandW = g.MeasureString("CourseGuard", AppFonts.Button).Width;
-                g.DrawString("CourseGuard", AppFonts.Button, textPrimary, new RectangleF(70, 10, brandW, 40), sfLeft);
+                g.DrawString("CourseGuard", AppFonts.Button, textPrimary, new RectangleF(70, 10, brandW, 40), SfLeft);
 
                 // 3. Center section: PageTitle + optional Subtitle
-                using (Font titleFont = AppFonts.Semibold(13f))
+                Font titleFont = AppFonts.Semibold(13f);
+                if (string.IsNullOrWhiteSpace(_subtitle))
                 {
-                    if (string.IsNullOrWhiteSpace(_subtitle))
-                    {
-                        g.DrawString(_pageTitle, titleFont, textPrimary, new RectangleF(180, 0, 320, Height), sfLeft);
-                    }
-                    else
-                    {
-                        g.DrawString(_pageTitle, titleFont, textPrimary, new PointF(180, 8));
-                    }
+                    g.DrawString(_pageTitle, titleFont, textPrimary, new RectangleF(180, 0, 320, Height), SfLeft);
+                }
+                else
+                {
+                    g.DrawString(_pageTitle, titleFont, textPrimary, new PointF(180, 8));
                 }
                 if (!string.IsNullOrWhiteSpace(_subtitle))
                     g.DrawString(_subtitle, AppFonts.Caption, textSecondary, new PointF(184, 32));
@@ -345,9 +347,8 @@ namespace CourseGuard.Frontend.Theme
                     }
                     
                     using (SolidBrush whiteBrush = new SolidBrush(Color.White))
-                    using (Font initialFont = AppFonts.Semibold(9f))
                     {
-                        g.DrawString(initials.ToUpper(), initialFont, whiteBrush, avatarRect, sfCenter);
+                        g.DrawString(initials.ToUpper(), AppFonts.Semibold(9f), whiteBrush, avatarRect, SfCenter);
                     }
                 }
 
@@ -369,7 +370,7 @@ namespace CourseGuard.Frontend.Theme
                 rx -= 10; // padding
                 float userW = g.MeasureString(_userName, AppFonts.Body).Width;
                 rx -= (int)userW;
-                g.DrawString(_userName, AppFonts.Body, textPrimary, new RectangleF(rx, 14, userW, 32), sfCenter);
+                g.DrawString(_userName, AppFonts.Body, textPrimary, new RectangleF(rx, 14, userW, 32), SfCenter);
 
                 // Bell Icon
                 rx -= 20; // padding
@@ -452,23 +453,14 @@ namespace CourseGuard.Frontend.Theme
                 Form? parentForm = this.FindForm();
                 if (parentForm != null)
                 {
-                    // Suppress flicker during bulk color update
-                    parentForm.SuspendLayout();
-
-                    parentForm.BackColor = AppColors.BgBase;
-                    parentForm.ForeColor = AppColors.TextPrimary;
-
-                    // Comprehensive recursive repaint
                     AppColors.ApplyTheme(parentForm);
-
-                    parentForm.ResumeLayout(true);
-                    parentForm.Refresh();   // immediate
+                }
+                else
+                {
+                    ApplyTheme();
+                    Invalidate();
                 }
 
-                // Repaint self
-                BackColor = AppColors.BgCard;
-                ApplyChildTheme();
-                Invalidate();
                 ThemeToggled?.Invoke(this, EventArgs.Empty);
             }
             else if (_useStudentTopbar && _notificationRect.Contains(e.Location))
@@ -515,22 +507,17 @@ namespace CourseGuard.Frontend.Theme
 
         private void PaintStudentTopbar(Graphics g)
         {
-            ApplyChildTheme();
-
             int y = (Height - StudentActionHeight) / 2;
             using SolidBrush textPrimary = new SolidBrush(AppColors.TextPrimary);
             using SolidBrush textSecondary = new SolidBrush(AppColors.TextSecondary);
             using SolidBrush accentBrush = new SolidBrush(AppColors.AccentBlue);
             using SolidBrush whiteBrush = new SolidBrush(Color.White);
-            using Font logoFont = AppFonts.Semibold(15f);
-            using Font titleFont = AppFonts.Semibold(9f);
-
-            StringFormat sfCenter = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-            StringFormat sfLeft = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center };
+            Font logoFont = AppFonts.Semibold(15f);
+            Font titleFont = AppFonts.Semibold(9f);
 
             Rectangle logoRect = new Rectangle(18, y + 1, 40, 40);
             GraphicsHelpers.FillRoundedRect(g, logoRect, 10, AppColors.AccentBlue);
-            g.DrawString("C", logoFont, whiteBrush, logoRect, sfCenter);
+            g.DrawString("C", logoFont, whiteBrush, logoRect, SfCenter);
 
             bool compact = Width < 900;
             bool ultraCompact = Width < 720;
@@ -538,13 +525,13 @@ namespace CourseGuard.Frontend.Theme
             int brandWidth = ultraCompact ? 0 : compact ? 90 : 112;
             if (brandWidth > 0)
             {
-                g.DrawString("CourseGuard", AppFonts.Button, textPrimary, new RectangleF(x, y, brandWidth, StudentActionHeight), sfLeft);
+                g.DrawString("CourseGuard", AppFonts.Button, textPrimary, new RectangleF(x, y, brandWidth, StudentActionHeight), SfLeft);
                 x += brandWidth + 8;
             }
 
-            Rectangle pageRect = DrawStudentPageChip(g, x, y, compact, titleFont, sfCenter);
+            Rectangle pageRect = DrawStudentPageChip(g, x, y, compact, titleFont, SfCenter);
 
-            DrawStudentRightActions(g, y, pageRect.Right + 10, sfCenter, sfLeft);
+            DrawStudentRightActions(g, y, pageRect.Right + 10, SfCenter, SfLeft);
             DrawSearchShell(g);
         }
 
@@ -623,7 +610,7 @@ namespace CourseGuard.Frontend.Theme
             Rectangle avatarRect = new Rectangle(_accountRect.Left + 9, y + (_accountRect.Height - 34) / 2, 34, 34);
             using SolidBrush accentBrush = new SolidBrush(AppColors.AccentBlue);
             using SolidBrush whiteBrush = new SolidBrush(Color.White);
-            using Font initialFont = AppFonts.Semibold(9f);
+            Font initialFont = AppFonts.Semibold(9f);
             if (_avatarImage != null)
             {
                 DrawCircularImage(g, _avatarImage, avatarRect);
@@ -650,13 +637,7 @@ namespace CourseGuard.Frontend.Theme
             using SolidBrush textPrimary = new SolidBrush(AppColors.TextPrimary);
             string displayName = compact && _userName.Length > 7 ? _userName.Substring(0, 7) : _userName;
             RectangleF nameRect = new RectangleF(avatarRect.Right + 8, y + 2, accountWidth - 58, StudentActionHeight - 4);
-            using StringFormat accountNameFormat = new StringFormat
-            {
-                Alignment = StringAlignment.Center,
-                LineAlignment = StringAlignment.Center,
-                Trimming = StringTrimming.EllipsisCharacter
-            };
-            g.DrawString(displayName, AppFonts.Body, textPrimary, nameRect, accountNameFormat);
+            g.DrawString(displayName, AppFonts.Body, textPrimary, nameRect, SfAccountName);
             rx -= compact ? 6 : 10;
 
             int iconSize = compact ? 40 : 42;
@@ -697,7 +678,9 @@ namespace CourseGuard.Frontend.Theme
             _searchRect = searchWidth >= minSearchWidth
                 ? new Rectangle(leftSearch, y + 1, Math.Min(searchWidth, compact ? 250 : 380), StudentSearchHeight)
                 : Rectangle.Empty;
-            _quickSearchBox.Visible = !_searchRect.IsEmpty;
+            bool shouldShowSearch = !_searchRect.IsEmpty;
+            if (_quickSearchBox.Visible != shouldShowSearch)
+                _quickSearchBox.Visible = shouldShowSearch;
         }
 
         private void DrawSearchShell(Graphics g)
@@ -723,8 +706,7 @@ namespace CourseGuard.Frontend.Theme
                 : (hasExam ? $"Bài thi đang mở: {_openExamCount}" : "Không có bài thi đang mở");
             GraphicsHelpers.FillRoundedRect(g, rect, 10, bg);
             using SolidBrush brush = new SolidBrush(fg);
-            using Font font = AppFonts.Semibold(9f);
-            g.DrawString(text, font, brush, rect, new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center });
+            g.DrawString(text, AppFonts.Semibold(9f), brush, rect, SfCenter);
         }
 
         private void DrawConnectionChip(Graphics g, Rectangle rect)
@@ -737,17 +719,15 @@ namespace CourseGuard.Frontend.Theme
             using SolidBrush dotBrush = new SolidBrush(dot);
             using SolidBrush textBrush = new SolidBrush(AppColors.TextPrimary);
             g.FillEllipse(dotBrush, rect.Left + 12, rect.Top + (rect.Height - 8) / 2, 8, 8);
-            g.DrawString(text, AppFonts.Button, textBrush, new RectangleF(rect.Left + 26, rect.Top, rect.Width - 28, rect.Height),
-                new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center });
+            g.DrawString(text, AppFonts.Button, textBrush, new RectangleF(rect.Left + 26, rect.Top, rect.Width - 28, rect.Height), SfLeft);
         }
 
         private void DrawCountBadge(Graphics g, Rectangle rect, int count)
         {
             GraphicsHelpers.FillRoundedRect(g, rect, 9, AppColors.Danger);
             using SolidBrush brush = new SolidBrush(Color.White);
-            using Font font = AppFonts.Semibold(7f);
             string text = count > 9 ? "9+" : count.ToString();
-            g.DrawString(text, font, brush, rect, new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center });
+            g.DrawString(text, AppFonts.Semibold(7f), brush, rect, SfCenter);
         }
 
         private void DrawSearchIcon(Graphics g, Rectangle bounds, Color color)
@@ -764,7 +744,8 @@ namespace CourseGuard.Frontend.Theme
 
             if (_searchRect.IsEmpty || !_useStudentTopbar)
             {
-                _quickSearchBox.Visible = false;
+                if (_quickSearchBox.Visible)
+                    _quickSearchBox.Visible = false;
                 _searchIconRect = Rectangle.Empty;
                 HideSearchResults();
                 return;
@@ -772,7 +753,15 @@ namespace CourseGuard.Frontend.Theme
 
             int inputHeight = Math.Min(_quickSearchBox.PreferredHeight, _searchRect.Height - 8);
             int inputTop = _searchRect.Top + (_searchRect.Height - inputHeight) / 2;
-            _quickSearchBox.SetBounds(_searchRect.Left + 38, inputTop, _searchRect.Width - 50, inputHeight);
+            Rectangle desiredBounds = new(_searchRect.Left + 38, inputTop, _searchRect.Width - 50, inputHeight);
+            if (_quickSearchBox.Bounds != desiredBounds)
+                _quickSearchBox.SetBounds(desiredBounds.X, desiredBounds.Y, desiredBounds.Width, desiredBounds.Height);
+        }
+
+        public void ApplyTheme()
+        {
+            BackColor = AppColors.BgCard;
+            ApplyChildTheme();
         }
 
         private void ApplyChildTheme()
@@ -780,8 +769,11 @@ namespace CourseGuard.Frontend.Theme
             if (_quickSearchBox == null)
                 return;
 
-            _quickSearchBox.BackColor = AppColors.IsDarkMode ? AppColors.BgInput : ColorTranslator.FromHtml("#F8FAFC");
-            _quickSearchBox.ForeColor = AppColors.TextPrimary;
+            Color bg = AppColors.IsDarkMode ? AppColors.BgInput : ColorTranslator.FromHtml("#F8FAFC");
+            if (_quickSearchBox.BackColor != bg)
+                _quickSearchBox.BackColor = bg;
+            if (_quickSearchBox.ForeColor != AppColors.TextPrimary)
+                _quickSearchBox.ForeColor = AppColors.TextPrimary;
         }
 
         private void QuickSearchBox_KeyDown(object? sender, KeyEventArgs e)
@@ -1049,9 +1041,10 @@ namespace CourseGuard.Frontend.Theme
 
         private void BuildMenus()
         {
-            _notificationMenu = new ContextMenuStrip();
-            _accountMenu = new ContextMenuStrip();
+            EnsureMenus();
 
+            foreach (ToolStripItem old in _notificationMenu.Items)
+                old.Dispose();
             _notificationMenu.Items.Clear();
             if (_notificationPreviewItems.Count == 0)
             {
@@ -1070,6 +1063,8 @@ namespace CourseGuard.Frontend.Theme
 
             StudentDropdownStyler.Apply(_notificationMenu);
 
+            foreach (ToolStripItem old in _accountMenu.Items)
+                old.Dispose();
             _accountMenu.Items.Clear();
             var profileItem = new ToolStripMenuItem("Hồ sơ cá nhân");
             var pwdItem = new ToolStripMenuItem("Đổi mật khẩu");
@@ -1265,6 +1260,8 @@ namespace CourseGuard.Frontend.Theme
                 _notificationMenu.Dispose();
                 _accountMenu.Dispose();
                 _searchMenu.Dispose();
+                _quickSearchDebounceTimer.Stop();
+                _quickSearchDebounceTimer.Dispose();
             }
 
             base.Dispose(disposing);

@@ -225,7 +225,7 @@ namespace CourseGuard.Frontend.Theme
             Size Size,
             Padding Margin);
 
-        private sealed class DialogInputShell : Panel
+        private sealed class DialogInputShell : Panel, IThemeAware
         {
             private readonly Control _inner;
             private bool _isFocused;
@@ -258,11 +258,12 @@ namespace CourseGuard.Frontend.Theme
                 RefreshTheme();
             }
 
+            public void ApplyTheme() => RefreshTheme();
+
             public void RefreshTheme()
             {
                 FillColor = AppColors.BgInput;
                 StyleExistingControl(_inner);
-                Invalidate();
             }
 
             private Color FillColor { get; set; } = AppColors.BgInput;
@@ -348,7 +349,7 @@ namespace CourseGuard.Frontend.Theme
             }
         }
 
-        private sealed class DialogNumericInputShell : Panel
+        private sealed class DialogNumericInputShell : Panel, IThemeAware
         {
             private readonly NumericUpDown _numeric;
             private readonly TextBox _textBox = new();
@@ -406,6 +407,8 @@ namespace CourseGuard.Frontend.Theme
                 SyncTextFromNumeric();
             }
 
+            public void ApplyTheme() => RefreshTheme();
+
             public void RefreshTheme()
             {
                 BackColor = Color.Transparent;
@@ -414,7 +417,6 @@ namespace CourseGuard.Frontend.Theme
                 _textBox.ForeColor = AppColors.TextPrimary;
                 _textBox.Font = MetaTheme.Fonts.BodyMd();
                 _spinner.ApplyTheme();
-                Invalidate();
             }
 
             protected override void OnEnabledChanged(EventArgs e)
@@ -560,7 +562,7 @@ namespace CourseGuard.Frontend.Theme
             }
         }
 
-        private sealed class DialogNumericSpinnerPanel : Panel
+        private sealed class DialogNumericSpinnerPanel : Panel, IThemeAware
         {
             private int _hoverZone = -1;
 
