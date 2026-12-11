@@ -77,16 +77,19 @@ namespace CourseGuard.Frontend.Forms.Admin
 
                         if (dashboard != null)
                         {
-                            if (dashboard.ShowDialog() == DialogResult.OK)
+                            using (dashboard)
                             {
-                                // Người dùng bấm đăng xuất (Logout) trả về DialogResult.OK
-                                // Tiếp tục vòng lặp để hiện lại Form Đăng nhập
-                                continue;
-                            }
-                            else
-                            {
-                                // Người dùng tắt bằng nút X hoặc cách khác
-                                isRunning = false;
+                                if (dashboard.ShowDialog() == DialogResult.OK)
+                                {
+                                    // Người dùng bấm đăng xuất (Logout) trả về DialogResult.OK
+                                    // Tiếp tục vòng lặp để hiện lại Form Đăng nhập
+                                    continue;
+                                }
+                                else
+                                {
+                                    // Người dùng tắt bằng nút X hoặc cách khác
+                                    isRunning = false;
+                                }
                             }
                         }
                         else

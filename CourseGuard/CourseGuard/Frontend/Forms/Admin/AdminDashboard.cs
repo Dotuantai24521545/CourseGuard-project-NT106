@@ -64,7 +64,7 @@ namespace CourseGuard.Frontend.Forms.Admin
                 Subtitle = string.Empty,
                 UseStudentTopbar = true
             };
-            _topbar.ThemeToggled += (_, _) => ReloadCurrentPage();
+            _topbar.ThemeToggled += (_, _) => ApplyShellTheme();
             _topbar.LogoutRequested += (_, _) => Sidebar_NavItemClicked(this, "Logout");
 
             // mainboard (from Designer) fills remaining space under topbar
@@ -159,20 +159,13 @@ namespace CourseGuard.Frontend.Forms.Admin
             }
         }
 
-        private void ReloadCurrentPage()
+        private void ApplyShellTheme()
         {
             BackColor = AppColors.BgBase;
             _rightPanel.BackColor = AppColors.BgBase;
             mainboard.BackColor = AppColors.BgBase;
             _topbar.BackColor = AppColors.BgCard;
-            _topbar.PageTitle = _currentPageName;
-            _sidebar.SetActiveByName(_currentPageName);
-
-            if (_nav.TryGetValue(_currentPageName, out var factory))
-                LoadUI(factory());
-
-            _sidebar.Invalidate();
-            _topbar.Invalidate();
+            _sidebar.BackColor = AppColors.BgSidebar;
         }
 
         private void LoadUI(UserControl uc)

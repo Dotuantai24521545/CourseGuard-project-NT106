@@ -11,7 +11,7 @@ using System.Windows.Forms;
 
 namespace CourseGuard.Frontend.UserControls.Shared.CourseWorkspace;
 
-public sealed class CourseWorkspaceControl : UserControl
+public sealed class CourseWorkspaceControl : UserControl, IThemeAware
 {
     private static Color CourseSurfaceColor => AppColors.IsDarkMode ? AppColors.BgCard : Color.White;
 
@@ -23,6 +23,11 @@ public sealed class CourseWorkspaceControl : UserControl
     private readonly Label _roleStatus;
     private readonly List<CourseToolDefinition> _tools = new();
     private RoundedPanel? _actionGridCard;
+    private Panel? _bodyPanel;
+    private TableLayoutPanel? _mainLayout;
+    private TableLayoutPanel? _rightLayout;
+    private TableLayoutPanel? _infoCardLayout;
+    private Panel? _rightSpacerPanel;
 
     private CourseWorkspaceContext _context;
 
@@ -100,16 +105,28 @@ public sealed class CourseWorkspaceControl : UserControl
         }
     }
 
+    public void ApplyTheme()
+    {
+        BackColor = AppColors.BgBase;
+        Color surface = CourseSurfaceColor;
+        if (_bodyPanel != null) _bodyPanel.BackColor = surface;
+        if (_mainLayout != null) _mainLayout.BackColor = surface;
+        if (_rightLayout != null) _rightLayout.BackColor = surface;
+        if (_infoCardLayout != null) _infoCardLayout.BackColor = surface;
+        if (_rightSpacerPanel != null) _rightSpacerPanel.BackColor = surface;
+        _courseName.ForeColor = AppColors.TextPrimary;
+    }
+
     private void BuildLayout()
     {
-        var body = new Panel
+        var body = _bodyPanel = new Panel
         {
             BackColor = CourseSurfaceColor,
             Dock = DockStyle.Fill,
             Margin = Padding.Empty
         };
 
-        var main = new TableLayoutPanel
+        var main = _mainLayout = new TableLayoutPanel
         {
             BackColor = CourseSurfaceColor,
             ColumnCount = 2,
@@ -149,7 +166,7 @@ public sealed class CourseWorkspaceControl : UserControl
 
     private Control BuildCourseRightPanel()
     {
-        var layout = new TableLayoutPanel
+        var layout = _rightLayout = new TableLayoutPanel
         {
             BackColor = CourseSurfaceColor,
             ColumnCount = 1,
@@ -164,12 +181,13 @@ public sealed class CourseWorkspaceControl : UserControl
         layout.Controls.Add(BuildCourseInfoCard(), 0, 0);
         layout.Controls.Add(BuildActionGridCard(), 0, 1);
         layout.Controls.Add(BuildUpcomingCard(), 0, 2);
-        layout.Controls.Add(new Panel
+        _rightSpacerPanel = new Panel
         {
             BackColor = CourseSurfaceColor,
             Dock = DockStyle.Fill,
             Margin = Padding.Empty
-        }, 0, 3);
+        };
+        layout.Controls.Add(_rightSpacerPanel, 0, 3);
         return layout;
     }
 
@@ -186,7 +204,7 @@ public sealed class CourseWorkspaceControl : UserControl
             Padding = new Padding(14, 12, 14, 12)
         };
 
-        var layout = new TableLayoutPanel
+        var layout = _infoCardLayout = new TableLayoutPanel
         {
             BackColor = CourseSurfaceColor,
             ColumnCount = 2,

@@ -398,7 +398,7 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
 
                 string imagePath = attachment.Url;
                 string imageName = string.IsNullOrWhiteSpace(attachment.Name) ? "Ảnh chat" : attachment.Name;
-                picture.Click += (_, _) => OpenImagePreview(imagePath, imageName);
+                picture.Click += (_, _) => OpenImagePreviewAsync(imagePath, imageName).FireAndForgetSafe(this);
                 grid.Controls.Add(picture);
                 _ = LoadThumbnailIntoAsync(picture, imagePath, new Size(thumbSize, thumbSize), isGroupAttachment: true);
             }
@@ -494,12 +494,15 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
             }
         }
 
+        private static readonly System.Net.Http.HttpClient SharedImageHttpClient = new() { Timeout = TimeSpan.FromSeconds(30) };
+
         private void OpenImagePreview()
         {
-            OpenImagePreview(_message.FileUrl, string.IsNullOrWhiteSpace(_message.FileName) ? "Ảnh chat" : _message.FileName);
+            OpenImagePreviewAsync(_message.FileUrl, string.IsNullOrWhiteSpace(_message.FileName) ? "Ảnh chat" : _message.FileName)
+                .FireAndForgetSafe(this);
         }
 
-        private void OpenImagePreview(string imagePath, string title)
+        private async Task OpenImagePreviewAsync(string imagePath, string title)
         {
             if (string.IsNullOrWhiteSpace(imagePath))
             {
@@ -522,11 +525,10 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
                     if (!File.Exists(resolvedPath))
                     {
                         Directory.CreateDirectory(cacheDir);
-                        using var httpClient = new System.Net.Http.HttpClient();
-                        byte[] webContent = httpClient.GetByteArrayAsync(imagePath).GetAwaiter().GetResult();
+                        byte[] webContent = await SharedImageHttpClient.GetByteArrayAsync(imagePath);
                         if (webContent != null && webContent.Length > 0)
                         {
-                            File.WriteAllBytes(resolvedPath, webContent);
+                            await File.WriteAllBytesAsync(resolvedPath, webContent);
                         }
                     }
                 }
@@ -551,7 +553,7 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
                 try
                 {
                     var dbContext = new Backend.Data.CourseGuardDbContext("");
-                    byte[]? content = dbContext.GetChatFileContentAsync(_message.CourseId, _message.Id).GetAwaiter().GetResult();
+                    byte[]? content = await dbContext.GetChatFileContentAsync(_message.CourseId, _message.Id);
                     if (content != null && content.Length > 0)
                     {
                         string? dir = Path.GetDirectoryName(resolvedPath);
@@ -559,11 +561,14 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
                         {
                             Directory.CreateDirectory(dir);
                         }
-                        File.WriteAllBytes(resolvedPath, content);
+                        await File.WriteAllBytesAsync(resolvedPath, content);
                     }
                 }
                 catch { }
             }
+
+            if (IsDisposed || Disposing)
+                return;
 
             if (!File.Exists(resolvedPath))
             {

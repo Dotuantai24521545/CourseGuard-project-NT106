@@ -73,13 +73,8 @@ namespace CourseGuard.Frontend.Forms.Student
             _courseController = new CourseController(_dbContext);
             SearchFocusManager.Install(this);
 
-            StudentProfileModel? profile = SafeGetProfile(user.Id);
-            string displayName = GetDisplayName(user, profile);
-            string avatarPath = profile?.AvatarPath ?? UserSessionContext.CurrentAvatarPath;
-            UserSessionContext.UpdateProfile(displayName, avatarPath);
-            List<NotificationModel> notifications = LoadCurrentNotifications();
-            int notificationCount = CountUnreadNotifications(notifications);
-            int openExamCount = ActivityDisplayHelper.SafeMetricCount(() => _dbContext.CountOpenExamsForStudent(user.Id));
+            string displayName = GetDisplayName(user, null);
+            UserSessionContext.UpdateProfile(displayName, UserSessionContext.CurrentAvatarPath);
 
             // ── 1. Build layout skeleton (Skill 01) ──────────────────
             // Sidebar docks Left on Form
@@ -87,10 +82,10 @@ namespace CourseGuard.Frontend.Forms.Student
             _sidebar.GlobalNavigationRequested += Sidebar_GlobalNavigationRequested;
             _sidebar.CourseSelected += Sidebar_CourseSelected;
             _sidebar.CourseHubReturnRequested += Sidebar_CourseHubReturnRequested;
-            RefreshCourseSelectorItems();
-            ReloadChatUnreadCountSafe();
+            _sidebar.Configure(CourseWorkspaceRole.Student, _courseSelectorItems, _selectedCourseId);
             SupabaseRealtimeChatService.Instance.OnChatChanged += OnChatRealtimeChanged;
-            SupabaseRealtimeChatService.Instance.Start();
+            if (!ServerApiClient.Enabled)
+                SupabaseRealtimeChatService.Instance.Start();
 
             // Right container holds Topbar(Top) + mainboard(Fill)
             _rightPanel = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12, 8, 12, 0) };
@@ -102,12 +97,12 @@ namespace CourseGuard.Frontend.Forms.Student
                 UserName = displayName,
                 UseStudentTopbar = true,
                 QuickSearchPlaceholder = "Tìm khóa học, bài kiểm tra, tài liệu...",
-                OpenExamCount = openExamCount,
+                OpenExamCount = 0,
                 IsOnline = true,
-                NotificationCount = notificationCount,
-                NotificationPreviewItems = BuildNotificationPreviewItems(notifications)
+                NotificationCount = 0,
+                NotificationPreviewItems = Array.Empty<string>()
             };
-            _topbar.ThemeToggled += (_, _) => ReloadCurrentPage();
+            _topbar.ThemeToggled += (_, _) => ApplyShellTheme();
             _topbar.LogoutRequested += (_, _) => LogoutCurrentUser();
             _topbar.NavigationRequested += Topbar_NavigationRequested;
             _topbar.QuickSearchRequested += Topbar_QuickSearchRequested;
@@ -179,6 +174,39 @@ namespace CourseGuard.Frontend.Forms.Student
             {
                 NavigateToPage(OverviewPage);
             }
+
+            Shown += (_, _) => LoadInitialChromeAsync().FireAndForgetSafe(this);
+        }
+
+        private async Task LoadInitialChromeAsync()
+        {
+            int userId = currentUser.Id;
+            var profileTask = Task.Run(() => SafeGetProfile(userId));
+            var notificationsTask = Task.Run(LoadCurrentNotifications);
+            var openExamsTask = Task.Run(() => ActivityDisplayHelper.SafeMetricCount(() => _dbContext.CountOpenExamsForStudent(userId)));
+            var coursesTask = Task.Run(LoadStudentCourseSelectorItems);
+
+            await Task.WhenAll(profileTask, notificationsTask, openExamsTask, coursesTask);
+            if (IsDisposed || Disposing)
+                return;
+
+            StudentProfileModel? profile = profileTask.Result;
+            string displayName = GetDisplayName(currentUser, profile);
+            string avatarPath = profile?.AvatarPath ?? UserSessionContext.CurrentAvatarPath;
+            UserSessionContext.UpdateProfile(displayName, avatarPath);
+
+            List<NotificationModel> notifications = notificationsTask.Result;
+            _topbar.UserName = displayName;
+            _topbar.OpenExamCount = openExamsTask.Result;
+            _topbar.NotificationCount = CountUnreadNotifications(notifications);
+            _topbar.NotificationPreviewItems = BuildNotificationPreviewItems(notifications);
+            _topbar.Invalidate();
+
+            _courseSelectorItems.Clear();
+            _courseSelectorItems.AddRange(coursesTask.Result);
+            int? initialCourseId = _selectedCourseId ?? (_recentCourseIds.Count > 0 ? _recentCourseIds[0] : null);
+            _sidebar.Configure(CourseWorkspaceRole.Student, _courseSelectorItems, initialCourseId);
+            ReloadChatUnreadCountSafe();
         }
 
         private void RefreshCourseSelectorItems(int? selectedCourseId = null)
@@ -875,34 +903,13 @@ namespace CourseGuard.Frontend.Forms.Student
             }
         }
 
-        private void ReloadCurrentPage()
+        private void ApplyShellTheme()
         {
             BackColor = AppColors.BgBase;
             _rightPanel.BackColor = AppColors.BgBase;
             mainboard.BackColor = AppColors.BgBase;
             _topbar.BackColor = AppColors.BgCard;
-
-            if (!string.IsNullOrWhiteSpace(_currentCourseToolId) && _currentCourseContext != null)
-            {
-                OpenStudentCourseToolDetail(_currentCourseToolId, _currentCourseContext);
-            }
-            else if (_currentPageName == CourseWorkspacePage && _selectedCourseId.HasValue)
-            {
-                CourseSelectorItem? selected = _courseSelectorItems.FirstOrDefault(course => course.CourseId == _selectedCourseId.Value);
-                if (selected != null)
-                {
-                    OpenCourseWorkspace(selected);
-                }
-            }
-            else if (_nav.TryGetValue(_currentPageName, out var factory))
-            {
-                _sidebar.SetActiveGlobalItem(_currentPageName);
-                ConfigureGlobalPageChrome(_currentPageName);
-                LoadUI(factory());
-            }
-
-            _sidebar.Invalidate();
-            _topbar.Invalidate();
+            _sidebar.ApplyTheme();
         }
 
         private void LogoutCurrentUser()

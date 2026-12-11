@@ -8,7 +8,7 @@ using System.Windows.Forms;
 
 namespace CourseGuard.Frontend.UserControls.Shared.CourseWorkspace;
 
-public sealed class CourseFirstSidebarControl : UserControl
+public sealed class CourseFirstSidebarControl : UserControl, IThemeAware
 {
     public event EventHandler<string>? GlobalNavigationRequested;
     public event EventHandler<CourseSelectorItem>? CourseSelected;
@@ -222,6 +222,28 @@ public sealed class CourseFirstSidebarControl : UserControl
         {
             _configuring = false;
         }
+    }
+
+    public void ApplyTheme()
+    {
+        BackColor = AppColors.BgSidebar;
+        ForeColor = AppColors.SidebarTextPrimary;
+        _courseDropdownPanel.ApplyTheme();
+        _emptyStateLabel.ForeColor = AppColors.TextMuted;
+        _selectedCourseHeading.ForeColor = AppColors.SidebarTextMuted;
+
+        foreach (Control c in _globalRows.Controls)
+        {
+            if (c is Label lbl)
+                lbl.ForeColor = AppColors.SidebarTextMuted;
+        }
+        foreach (Control c in _courseSectionRows.Controls)
+        {
+            if (c is Label lbl)
+                lbl.ForeColor = AppColors.SidebarTextMuted;
+        }
+
+        ApplyActiveStates();
     }
 
     public void SetActiveGlobalItem(string label)

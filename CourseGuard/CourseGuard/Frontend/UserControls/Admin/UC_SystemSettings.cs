@@ -388,7 +388,7 @@ namespace CourseGuard.Frontend.UserControls.Admin
             ApplyTheme();
         }
 
-        public void ApplyTheme()
+        public override void ApplyTheme()
         {
             FillColor = AppColors.BgInput;
             BorderColor = AppColors.BorderStrong;
@@ -399,7 +399,6 @@ namespace CourseGuard.Frontend.UserControls.Admin
             _textBox.Font = MetaTheme.Fonts.BodyMd();
 
             _spinner.ApplyTheme();
-            Invalidate();
         }
 
         private void CommitText()
@@ -422,7 +421,7 @@ namespace CourseGuard.Frontend.UserControls.Admin
         }
     }
 
-    internal sealed class NumericSpinnerPanel : Panel
+    internal sealed class NumericSpinnerPanel : Panel, IThemeAware
     {
         private int _hoverZone = -1;
 
@@ -443,7 +442,6 @@ namespace CourseGuard.Frontend.UserControls.Admin
         public void ApplyTheme()
         {
             BackColor = AppColors.BgInput;
-            Invalidate();
         }
 
         protected override void OnMouseMove(MouseEventArgs e)
