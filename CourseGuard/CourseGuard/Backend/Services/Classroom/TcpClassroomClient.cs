@@ -77,10 +77,23 @@ namespace CourseGuard.Backend.Services.Classroom
                         continue;
                     }
 
-                    byte[] data = ms.ToArray();
-                    var signal = JsonSerializer.Deserialize<ClassroomSignalModel>(data, JsonOptions);
+                    // The server shares one roster between this socket and the WebRTC page, so
+                    // WebRTC signals (offers, ICE, hand state) arrive here too. Their payloads are
+                    // not this model's shape; skip them instead of letting one end the loop.
+                    ClassroomSignalModel? signal;
+                    try
+                    {
+                        signal = JsonSerializer.Deserialize<ClassroomSignalModel>(ms.ToArray(), JsonOptions);
+                    }
+                    catch (JsonException)
+                    {
+                        continue;
+                    }
+
                     if (signal != null)
                     {
+                        // The server stamps roles in lower case; the forms compare upper case.
+                        signal.SenderRole = signal.SenderRole?.ToUpperInvariant() ?? string.Empty;
                         SignalReceived?.Invoke(this, new ClassroomSignalReceivedEventArgs(signal));
                     }
                 }

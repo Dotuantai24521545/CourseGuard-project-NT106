@@ -199,6 +199,12 @@ namespace CourseGuard.Frontend.UserControls.Classroom
             await ExecuteClassroomCommandAsync("applyTeacherMute", studentId);
         }
 
+        public async Task SetHandRaisedAsync(bool raised)
+        {
+            await InitializeAsync();
+            await ExecuteClassroomCommandAsync("setHandRaised", raised);
+        }
+
         public async Task KickByTeacherAsync(int studentId)
         {
             await InitializeAsync();
@@ -375,7 +381,9 @@ namespace CourseGuard.Frontend.UserControls.Classroom
                 userId = _options.UserId,
                 role = _options.Role,
                 displayName = _options.DisplayName,
-                avatarPath = _options.AvatarPath
+                avatarPath = _options.AvatarPath,
+                micEnabled = _options.InitialMicEnabled,
+                cameraEnabled = _options.InitialCameraEnabled
             };
 
             string json = JsonSerializer.Serialize(config, new JsonSerializerOptions
@@ -428,6 +436,9 @@ namespace CourseGuard.Frontend.UserControls.Classroom
         public required string Role { get; init; }
         public string? DisplayName { get; init; }
         public string? AvatarPath { get; init; }
+        /// <summary>Microphone and camera state picked before joining; a missing device stays off.</summary>
+        public bool InitialMicEnabled { get; init; } = true;
+        public bool InitialCameraEnabled { get; init; } = true;
 
         public string RoomId => $"courseguard-session-{SessionId}";
     }

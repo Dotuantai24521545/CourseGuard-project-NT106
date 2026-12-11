@@ -20,13 +20,21 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
         private const int OptionGap = 8;
         private const int FooterHeight = 30;
         private const int BumpCaptionHeight = 18;
+        private static readonly Padding CardPadding = new(16, 14, 16, 12);
+        // Columns beside the bubble (see BuildLayout): the avatar column, and a narrow gap on the
+        // other side so a narrow chat (the classroom chat window) still has room for the card.
+        private const int AvatarColumnWidth = AvatarSize + 8;
+        private const int GapColumnWidth = 8;
 
         private readonly ChatMessageModel _message;
         private readonly PollModel _poll;
         private readonly bool _isMine;
-        private readonly bool _canClosePoll;
+        // The creator (the teacher) sees the results and can close the poll, but does not vote.
+        private readonly bool _isCreator;
+        private readonly bool _mayClosePoll;
         private readonly ToolTip _toolTip = new();
         private readonly FlowLayoutPanel _stack = new();
+        private int _builtBubbleWidth;
 
         public event EventHandler<PollVoteEventArgs>? VoteRequested;
         public event EventHandler<PollCloseEventArgs>? CloseRequested;
@@ -35,13 +43,15 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
         public int PollId => _poll.Id;
         public DateTime SentAt => _message.SentAt;
         public bool IsActionPending { get; private set; }
+        public bool IsPollClosed => _poll.IsClosed;
 
         public PollBubbleControl(ChatMessageModel message, int currentUserId, bool canClosePoll = false)
         {
             _message = message ?? throw new ArgumentNullException(nameof(message));
             _poll = message.Poll ?? throw new ArgumentException("Poll message must include Poll data.", nameof(message));
             _isMine = message.SenderId == currentUserId;
-            _canClosePoll = canClosePoll && !_poll.IsClosed && _poll.CreatedBy == currentUserId;
+            _isCreator = _poll.CreatedBy == currentUserId;
+            _mayClosePoll = canClosePoll && _isCreator;
 
             DoubleBuffered = true;
             AutoSize = false;
@@ -58,6 +68,12 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
             int safeWidth = Math.Max(280, containerWidth - 28);
             Width = safeWidth;
             Height = CalculatePreferredHeight(safeWidth);
+            // The card is built in the constructor, before the container width is known; build it
+            // again at the real width so it fills the space it should and never overflows it.
+            if (CalculateBubbleWidth(safeWidth) != _builtBubbleWidth)
+            {
+                BuildLayout();
+            }
             Invalidate(true);
         }
 
@@ -76,6 +92,12 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
                 return;
             }
 
+            // Open polls are re-read every few seconds; rebuild only when something changed.
+            if (!HasPollChanged(message.Poll))
+            {
+                return;
+            }
+
             _poll.TotalVotes = message.Poll.TotalVotes;
             _poll.MySelectedOptionId = message.Poll.MySelectedOptionId;
             _poll.IsClosed = message.Poll.IsClosed;
@@ -84,6 +106,19 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
             _poll.Options.AddRange(message.Poll.Options);
             BuildLayout();
             Invalidate(true);
+        }
+
+        private bool HasPollChanged(PollModel latest)
+        {
+            if (latest.TotalVotes != _poll.TotalVotes
+                || latest.MySelectedOptionId != _poll.MySelectedOptionId
+                || latest.IsClosed != _poll.IsClosed
+                || latest.Options.Count != _poll.Options.Count)
+            {
+                return true;
+            }
+
+            return latest.Options.Any(option => _poll.Options.FirstOrDefault(current => current.Id == option.Id)?.VoteCount != option.VoteCount);
         }
 
         private void BuildLayout()
@@ -100,9 +135,9 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
                 Margin = Padding.Empty,
                 Padding = Padding.Empty
             };
-            row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, AvatarSize + 8));
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, _isMine ? GapColumnWidth : AvatarColumnWidth));
             row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, AvatarSize + 8));
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, GapColumnWidth));
 
             Control content = CreateContentStack();
             if (_isMine)
@@ -125,6 +160,7 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
         private Control CreateContentStack()
         {
             int bubbleWidth = CalculateBubbleWidth(Width <= 0 ? 420 : Width);
+            _builtBubbleWidth = bubbleWidth;
             string senderName = _isMine ? "Bạn" : _message.SenderName.GetShortName();
 
             _stack.Controls.Clear();
@@ -149,29 +185,35 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
                 Margin = new Padding(0, 0, 0, 2)
             };
 
-            var card = new PollCardPanel(_poll, _isMine)
+            // Accent colours only while the creator's poll is open; a closed poll is white for everyone.
+            var card = new PollCardPanel(_poll, _isMine && !_poll.IsClosed)
             {
                 Width = bubbleWidth,
                 Height = CalculateCardHeight(bubbleWidth),
                 Margin = Padding.Empty,
-                Padding = new Padding(16, 14, 16, 12)
+                Padding = CardPadding
             };
 
             foreach (PollOptionModel option in _poll.Options.OrderBy(option => option.SortOrder).ThenBy(option => option.Id))
             {
-                var optionRow = new PollOptionButton(_poll, option)
+                bool canVote = !_poll.IsClosed && !_isCreator;
+                var optionRow = new PollOptionButton(_poll, option, showChoice: !_isCreator)
                 {
                     Width = bubbleWidth - card.Padding.Horizontal,
                     Height = OptionHeight,
                     Margin = new Padding(0, 0, 0, OptionGap),
                     Enabled = !_poll.IsClosed && !IsActionPending,
-                    Cursor = _poll.IsClosed ? Cursors.Default : Cursors.Hand
+                    Cursor = canVote ? Cursors.Hand : Cursors.Default,
+                    BackColor = card.FillColor
                 };
-                optionRow.Click += (_, _) => OnOptionClicked(option.Id);
+                if (canVote)
+                {
+                    optionRow.Click += (_, _) => OnOptionClicked(option.Id);
+                }
                 card.OptionHost.Controls.Add(optionRow);
             }
 
-            if (_canClosePoll)
+            if (_mayClosePoll && !_poll.IsClosed)
             {
                 var closeButton = new ClosePollButton
                 {
@@ -179,7 +221,8 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
                     Height = 26,
                     Margin = new Padding(0, 2, 0, 0),
                     Enabled = !IsActionPending,
-                    Cursor = Cursors.Hand
+                    Cursor = Cursors.Hand,
+                    BackColor = card.FillColor
                 };
                 closeButton.Click += (_, _) => OnCloseClicked();
                 card.FooterHost.Controls.Add(closeButton);
@@ -227,7 +270,7 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
 
         private void OnOptionClicked(int optionId)
         {
-            if (IsActionPending || _poll.IsClosed)
+            if (IsActionPending || _poll.IsClosed || _isCreator)
             {
                 return;
             }
@@ -298,13 +341,16 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
         private int CalculateBubbleWidth(int availableWidth)
         {
             int reserved = _isMine ? 128 : 112;
-            int width = Math.Max(MinBubbleWidth, availableWidth - reserved);
-            return Math.Min(MaxBubbleWidth, width);
+            int width = Math.Min(MaxBubbleWidth, Math.Max(MinBubbleWidth, availableWidth - reserved));
+            // Never wider than the space between the side columns: in a narrow chat (the classroom
+            // chat window) the minimum width used to push the right edge and the percentages out.
+            int fits = availableWidth - (_isMine ? GapColumnWidth : AvatarColumnWidth) - GapColumnWidth - 6;
+            return Math.Max(200, Math.Min(width, fits));
         }
 
         private int CalculateCardHeight(int bubbleWidth)
         {
-            int questionWidth = Math.Max(180, bubbleWidth - 32);
+            int questionWidth = Math.Max(120, bubbleWidth - CardPadding.Horizontal);
             Size questionSize = TextRenderer.MeasureText(
                 _poll.Question,
                 AppFonts.Semibold(10f),
@@ -313,7 +359,9 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
             int questionHeight = Math.Max(QuestionLineHeight, questionSize.Height + 2);
             int optionCount = Math.Max(1, _poll.Options.Count);
             int optionHeight = optionCount * (OptionHeight + OptionGap);
-            return 18 + questionHeight + 10 + optionHeight + FooterHeight + 8;
+            // Same stack as PollCardPanel.OnLayout: top padding, badge, question, options, footer,
+            // bottom padding. Leaving the padding out cut off the last option and the footer.
+            return CardPadding.Top + 18 + questionHeight + 10 + optionHeight + FooterHeight + CardPadding.Bottom;
         }
 
         private static void SetEnabledRecursive(Control root, bool enabled)
@@ -332,6 +380,7 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
 
             public FlowLayoutPanel OptionHost { get; } = new();
             public FlowLayoutPanel FooterHost { get; } = new();
+            public Color FillColor => _isMine ? AppColors.AccentPressed : AppColors.BgElevated;
 
             public PollCardPanel(PollModel poll, bool isMine)
             {
@@ -344,13 +393,14 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
                 OptionHost.FlowDirection = FlowDirection.TopDown;
                 OptionHost.WrapContents = false;
                 OptionHost.AutoScroll = false;
-                OptionHost.BackColor = AppColors.BgCard;
+                // Same colour as the card, so the option and footer areas do not show as boxes.
+                OptionHost.BackColor = FillColor;
                 OptionHost.Margin = Padding.Empty;
                 OptionHost.Padding = Padding.Empty;
 
                 FooterHost.FlowDirection = FlowDirection.RightToLeft;
                 FooterHost.WrapContents = false;
-                FooterHost.BackColor = AppColors.BgCard;
+                FooterHost.BackColor = FillColor;
                 FooterHost.Margin = Padding.Empty;
                 FooterHost.Padding = Padding.Empty;
 
@@ -370,7 +420,11 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
                 int questionHeight = Math.Max(QuestionLineHeight, questionSize.Height + 2);
                 int optionTop = Padding.Top + 18 + questionHeight + 10;
                 OptionHost.SetBounds(Padding.Left, optionTop, questionWidth, Math.Max(OptionHeight, Height - optionTop - Padding.Bottom - FooterHeight));
-                FooterHost.SetBounds(Padding.Left, Height - Padding.Bottom - FooterHeight + 4, questionWidth, FooterHeight);
+                // Only the right end holds the close button; the vote count is painted on the left
+                // and a full-width footer covered it.
+                const int footerButtonWidth = 100;
+                FooterHost.Visible = FooterHost.Controls.Count > 0;
+                FooterHost.SetBounds(Padding.Left + Math.Max(0, questionWidth - footerButtonWidth), Height - Padding.Bottom - FooterHeight + 4, Math.Min(questionWidth, footerButtonWidth), FooterHeight);
             }
 
             protected override void OnPaint(PaintEventArgs e)
@@ -392,7 +446,12 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
                 TextRenderer.DrawText(e.Graphics, _poll.Question, AppFonts.Semibold(10f), questionRect, _isMine ? Color.White : AppColors.TextPrimary, TextFormatFlags.WordBreak | TextFormatFlags.NoPadding);
 
                 string footer = _poll.IsClosed ? $"Đã đóng · {_poll.TotalVotes} phiếu" : $"Đang mở · {_poll.TotalVotes} phiếu";
-                Rectangle footerRect = new(Padding.Left, Height - Padding.Bottom - 18, Width - Padding.Horizontal - 104, 18);
+                int closeButtonRoom = FooterHost.Controls.Count > 0 ? FooterHost.Width + 4 : 0;
+                Rectangle footerRect = new(Padding.Left, Height - Padding.Bottom - 18, Width - Padding.Horizontal - closeButtonRoom, 18);
+                if (TextRenderer.MeasureText(footer, AppFonts.Caption).Width > footerRect.Width)
+                {
+                    footer = $"{_poll.TotalVotes} phiếu";
+                }
                 TextRenderer.DrawText(e.Graphics, footer, AppFonts.Caption, footerRect, _isMine ? Color.WhiteSmoke : AppColors.TextSecondary, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
             }
         }
@@ -401,12 +460,14 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
         {
             private readonly PollModel _poll;
             private readonly PollOptionModel _option;
+            private readonly bool _showChoice;
             private bool _hover;
 
-            public PollOptionButton(PollModel poll, PollOptionModel option)
+            public PollOptionButton(PollModel poll, PollOptionModel option, bool showChoice)
             {
                 _poll = poll;
                 _option = option;
+                _showChoice = showChoice;
                 DoubleBuffered = true;
                 BackColor = AppColors.BgCard;
                 Font = AppFonts.Body;
@@ -439,11 +500,11 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
                 e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
 
                 Rectangle rect = new(0, 0, Width - 1, Height - 1);
-                bool selected = _poll.MySelectedOptionId == _option.Id;
+                bool selected = _showChoice && _poll.MySelectedOptionId == _option.Id;
                 double ratio = _poll.TotalVotes <= 0 ? 0 : Math.Max(0, Math.Min(1, _option.VoteCount / (double)_poll.TotalVotes));
 
                 using GraphicsPath path = CreateRoundRect(rect, 12);
-                using SolidBrush bg = new(_hover && Enabled ? AppColors.BgCardHover : AppColors.BgCard);
+                using SolidBrush bg = new(_hover && Enabled && _showChoice ? AppColors.BgCardHover : AppColors.BgCard);
                 using Pen border = new(selected ? AppColors.AccentBlue : AppColors.BorderStrong);
                 e.Graphics.FillPath(bg, path);
 
@@ -457,18 +518,22 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
 
                 e.Graphics.DrawPath(border, path);
 
-                Rectangle radioOuter = new(12, 12, 16, 16);
-                using Pen radioPen = new(selected ? AppColors.AccentBlue : AppColors.TextSecondary, 2f);
-                e.Graphics.DrawEllipse(radioPen, radioOuter);
-                if (selected)
+                if (_showChoice)
                 {
-                    Rectangle radioInner = new(17, 17, 6, 6);
-                    using SolidBrush selectedBrush = new(AppColors.AccentBlue);
-                    e.Graphics.FillEllipse(selectedBrush, radioInner);
+                    Rectangle radioOuter = new(12, 12, 16, 16);
+                    using Pen radioPen = new(selected ? AppColors.AccentBlue : AppColors.TextSecondary, 2f);
+                    e.Graphics.DrawEllipse(radioPen, radioOuter);
+                    if (selected)
+                    {
+                        Rectangle radioInner = new(17, 17, 6, 6);
+                        using SolidBrush selectedBrush = new(AppColors.AccentBlue);
+                        e.Graphics.FillEllipse(selectedBrush, radioInner);
+                    }
                 }
 
-                Color textColor = Enabled ? AppColors.TextPrimary : AppColors.TextSecondary;
-                Rectangle textRect = new(38, 8, Width - 92, Height - 16);
+                Color textColor = Enabled || !_showChoice ? AppColors.TextPrimary : AppColors.TextSecondary;
+                int textLeft = _showChoice ? 38 : 14;
+                Rectangle textRect = new(textLeft, 8, Width - textLeft - 54, Height - 16);
                 TextRenderer.DrawText(e.Graphics, _option.OptionText, AppFonts.Body, textRect, textColor, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
 
                 string countText = _poll.TotalVotes <= 0 ? "0%" : $"{Math.Round(ratio * 100)}%";

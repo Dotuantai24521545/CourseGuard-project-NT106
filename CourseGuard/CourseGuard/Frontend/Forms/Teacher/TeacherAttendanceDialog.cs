@@ -156,26 +156,52 @@ namespace CourseGuard.Frontend.Forms.Teacher
             var logs = _controller.GetAttendanceSummary(_teacherId, selected.Id);
             var table = new DataTable();
             table.Columns.Add("Họ tên", typeof(string));
-            table.Columns.Add("Vào lúc", typeof(string));
-            table.Columns.Add("Ra lúc", typeof(string));
-            table.Columns.Add("Thời lượng", typeof(string));
+            table.Columns.Add("Vào lớp lúc", typeof(string));
+            table.Columns.Add("Rời lớp lúc", typeof(string));
+            table.Columns.Add("Số lần vào", typeof(int));
+            table.Columns.Add("Tổng thời gian", typeof(string));
             table.Columns.Add("Hợp lệ", typeof(string));
 
             foreach (AttendanceLogModel log in logs)
             {
                 table.Rows.Add(
                     log.StudentName,
-                    log.JoinedAt.ToString("dd/MM/yyyy HH:mm"),
-                    log.LeftAt?.ToString("dd/MM/yyyy HH:mm") ?? "",
-                    $"{log.DurationMinutes} phút",
-                    log.IsValid ? "Có" : "Không");
+                    SystemTimeFormatter.FormatVietnamTime(log.JoinedAt),
+                    log.IsInClass
+                        ? "Đang trong lớp"
+                        : log.LeftAt.HasValue ? SystemTimeFormatter.FormatVietnamTime(log.LeftAt.Value) : "Không ghi nhận",
+                    log.JoinCount,
+                    FormatDuration(log.DurationMinutes),
+                    log.IsValid ? "Có" : log.IsInClass ? "Chưa đủ" : "Không");
             }
 
             _bindingSource.DataSource = table;
+            FitColumns();
             bool hasLogs = logs.Count > 0;
             _grid.Visible = hasLogs;
             _emptyLabel.Visible = !hasLogs;
             _emptyLabel.Text = "Chưa có lần điểm danh nào cho buổi học này.";
+        }
+
+        // The name takes the remaining width; every other column is as wide as its longest value
+        // or header, so times like "06/12/2026 21:05" are never cut to "06/12/2026 21:...".
+        private void FitColumns()
+        {
+            _grid.ColumnHeadersDefaultCellStyle.WrapMode = DataGridViewTriState.False;
+            foreach (DataGridViewColumn column in _grid.Columns)
+            {
+                bool isName = column.Index == 0;
+                column.AutoSizeMode = isName ? DataGridViewAutoSizeColumnMode.Fill : DataGridViewAutoSizeColumnMode.AllCells;
+                column.MinimumWidth = isName ? 160 : 60;
+                column.DefaultCellStyle.WrapMode = DataGridViewTriState.False;
+            }
+        }
+
+        private static string FormatDuration(int minutes)
+        {
+            if (minutes < 60)
+                return $"{minutes} phút";
+            return $"{minutes / 60} giờ {minutes % 60:00} phút";
         }
 
         private sealed class SessionOption

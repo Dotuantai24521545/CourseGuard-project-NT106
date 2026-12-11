@@ -832,6 +832,38 @@ Run("course workspace chat and action grid keep prototype sizing", () =>
         "course action card descriptions must be allowed to wrap instead of being clipped on one line");
 });
 
+Run("chat refresh rotates through more than five open polls", () =>
+{
+    Exception? failure = null;
+    var thread = new Thread(() =>
+    {
+        try
+        {
+            using var messages = new ChatMessageListControl();
+            messages.SetMessages(Enumerable.Range(1, 6).Select(id => new ChatMessageModel
+            {
+                Id = id,
+                MessageType = "POLL",
+                PollId = id,
+                Poll = new PollModel { Id = id }
+            }), 99);
+            var first = messages.GetOpenPollMessageIds(5);
+            AssertTrue(first.SequenceEqual(new[] { 6, 5, 4, 3, 2 }), "first batch should contain the five newest polls");
+            var next = messages.GetOpenPollMessageIds(5, first[^1]);
+            AssertTrue(next.SequenceEqual(new[] { 1, 6, 5, 4, 3 }), "next batch should reach the oldest poll before wrapping");
+        }
+        catch (Exception ex)
+        {
+            failure = ex;
+        }
+    });
+    thread.SetApartmentState(ApartmentState.STA);
+    thread.Start();
+    thread.Join();
+    if (failure != null)
+        throw new InvalidOperationException(failure.Message, failure);
+});
+
 Run("course chat message list reserves scrollbar gutter for right avatars", () =>
 {
     Exception? failure = null;
@@ -5909,6 +5941,12 @@ static void RunCourseManagementAndSecurityTests()
     // 2. Schedule Conflict Checks
     AssertTrue(db.Contains("HasTeacherConflict"), "DbContext must support teacher conflict detection");
     AssertTrue(db.Contains("HasStudentConflict"), "DbContext must support student conflict detection");
+    string hasStudentConflict = ExtractMethodSource(db, "public bool HasStudentConflict");
+    int existCmdIndex = hasStudentConflict.IndexOf("new NpgsqlCommand(existQuery", StringComparison.Ordinal);
+    AssertTrue(existCmdIndex >= 0, "HasStudentConflict must execute existQuery");
+    string existCmdBlock = hasStudentConflict[existCmdIndex..];
+    AssertTrue(existCmdBlock.Contains("\"@student_id\""), "HasStudentConflict existQuery must bind @student_id");
+    AssertTrue(existCmdBlock.Contains("\"@course_id\""), "HasStudentConflict existQuery must bind @course_id");
     AssertTrue(cc.Contains("HasTeacherConflict"), "CourseController must prevent teacher conflicts");
     AssertTrue(tc.Contains("HasTeacherConflict"), "TeacherController must prevent teacher conflicts");
     AssertTrue(cc.Contains("HasStudentConflict"), "CourseController must prevent student conflicts");

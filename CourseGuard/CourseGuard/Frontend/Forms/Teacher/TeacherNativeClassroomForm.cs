@@ -66,13 +66,20 @@ namespace CourseGuard.Frontend.Forms.Teacher
         private bool _isChatVisible;
         private bool _hasUnreadChat;
 
+        private Label? _handBanner;
+        private readonly Dictionary<int, string> _webRtcRaisedHands = new();
+
         public TeacherNativeClassroomForm(
             int sessionId,
             Func<Task>? onClassroomOpenedAsync = null,
             Func<Task>? onClassroomClosedAsync = null,
             int courseId = 0,
-            string courseName = "")
+            string courseName = "",
+            bool initialCameraOn = true,
+            bool initialMicOn = true)
         {
+            _isCameraOn = initialCameraOn;
+            _isMicOn = initialMicOn;
             _sessionId = sessionId;
             _courseId = courseId;
             _courseName = courseName ?? string.Empty;
@@ -93,6 +100,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
         protected override async void OnShown(EventArgs e)
         {
             base.OnShown(e);
+            BringClassroomToFront();
             try
             {
                 await _server.StartAsync(_sessionId);
@@ -353,7 +361,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
                 BackColor = Color.Transparent,
                 Margin = Padding.Empty
             };
-            controlLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
+            controlLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             controlLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             controlBar.Controls.Add(controlLayout);
 
@@ -530,12 +538,30 @@ namespace CourseGuard.Frontend.Forms.Teacher
                 UserId = currentUserId,
                 Role = "teacher",
                 DisplayName = displayName,
-                AvatarPath = UserSessionContext.CurrentAvatarPath
+                AvatarPath = UserSessionContext.CurrentAvatarPath,
+                InitialCameraEnabled = _isCameraOn,
+                InitialMicEnabled = _isMicOn
             })
             {
                 Dock = DockStyle.Fill,
                 Visible = true
             };
+
+            // Raised hands from the classroom page: the student's tile is marked there, and this
+            // banner names everyone waiting so the teacher notices even while presenting.
+            _handBanner = new Label
+            {
+                Dock = DockStyle.Top,
+                Height = 38,
+                Visible = false,
+                BackColor = Color.FromArgb(245, 158, 11),
+                ForeColor = Color.FromArgb(31, 19, 0),
+                Font = MetaTheme.Fonts.BodySmBold(),
+                TextAlign = ContentAlignment.MiddleLeft,
+                Padding = new Padding(14, 0, 14, 0),
+                AutoEllipsis = true
+            };
+            stage.Controls.Add(_handBanner);
 
             _webRtcHost.WebMessageReceived += (_, json) => SafeAddEvent("WebRTC: " + json);
             _webRtcHost.WebRtcStateChanged += (_, e) => HandleWebRtcStateChanged(e);
@@ -593,11 +619,66 @@ namespace CourseGuard.Frontend.Forms.Teacher
             });
         }
 
+        private void SetWebRtcHandRaised(int studentId, string? displayName, bool raised)
+        {
+            if (studentId <= 0) return;
+            if (raised)
+            {
+                bool isNew = !_webRtcRaisedHands.ContainsKey(studentId);
+                _webRtcRaisedHands[studentId] = string.IsNullOrWhiteSpace(displayName) ? $"Học viên #{studentId}" : displayName;
+                if (isNew)
+                {
+                    System.Media.SystemSounds.Asterisk.Play();
+                    SafeAddEvent($"{_webRtcRaisedHands[studentId]} đã giơ tay xin phát biểu.");
+                }
+            }
+            else if (!_webRtcRaisedHands.Remove(studentId))
+            {
+                return;
+            }
+
+            if (_handBanner == null || _handBanner.IsDisposed) return;
+            _handBanner.Text = "✋ Đang giơ tay: " + string.Join(", ", _webRtcRaisedHands.Values);
+            _handBanner.Visible = _webRtcRaisedHands.Count > 0;
+        }
+
+        /// <summary>
+        /// The classroom opens from a click in the dashboard, and Windows may keep the dashboard in
+        /// front of a window shown that way. Raise it explicitly so the class does not open behind.
+        /// </summary>
+        private void BringClassroomToFront()
+        {
+            if (IsDisposed) return;
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            TopMost = true;
+            TopMost = false;
+            Activate();
+            BringToFront();
+        }
+
         private void HandleWebRtcClassroomEvent(WebRtcClassroomEventArgs e)
         {
             this.InvokeIfRequired(() =>
             {
                 string eventName = e.EventName.ToLowerInvariant();
+                if (eventName == "local-media-state")
+                {
+                    _isMicOn = e.Payload.TryGetProperty("mic", out var micValue) && micValue.ValueKind == System.Text.Json.JsonValueKind.True;
+                    _isCameraOn = e.Payload.TryGetProperty("camera", out var cameraValue) && cameraValue.ValueKind == System.Text.Json.JsonValueKind.True;
+                    UpdateClassroomPresentation();
+                    return;
+                }
+                if (eventName == "hand-state")
+                {
+                    bool raised = e.Payload.TryGetProperty("raised", out var raisedValue) && raisedValue.ValueKind == System.Text.Json.JsonValueKind.True;
+                    SetWebRtcHandRaised(e.UserId ?? 0, e.DisplayName, raised);
+                    return;
+                }
+                if (eventName == "participant-left")
+                {
+                    SetWebRtcHandRaised(e.UserId ?? 0, null, false);
+                    return;
+                }
                 if (eventName == "screen-share-connecting")
                 {
                     _btnShareScreen.Enabled = false;
@@ -825,7 +906,9 @@ namespace CourseGuard.Frontend.Forms.Teacher
                 _btnCamera.Enabled = true;
                 _btnMic.Visible = true;
                 _btnMic.Enabled = true;
-                detailText = "WebRTC mesh đang hoạt động. Camera/mic/share được điều khiển bằng nút WinForms native.";
+                _btnCamera.BackColor = _isCameraOn ? AppColors.Danger : AppColors.AccentBlue;
+                _btnMic.BackColor = _isMicOn ? AppColors.Warning : AppColors.AccentBlue;
+                detailText = string.Empty;
             }
             else
             {
@@ -846,6 +929,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
             }
 
             _participantStateLabel.Text = detailText;
+            _participantStateLabel.Visible = !string.IsNullOrWhiteSpace(detailText);
             _btnCamera.Text = cameraActionText;
             _btnMic.Text = micActionText;
             _btnShareScreen.Text = view.ShareActionText;

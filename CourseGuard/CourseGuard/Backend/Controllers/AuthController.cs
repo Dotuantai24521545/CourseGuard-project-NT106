@@ -383,8 +383,25 @@ namespace CourseGuard.Backend.Controllers
 
         public bool ChangePassword(int userId, string oldPassword, string newPassword, string ipAddress = "")
         {
-            if (ServerApiClient.Enabled) return ServerApiClient.PostAsync<bool>("api/me/password", new { oldPassword, newPassword }).GetAwaiter().GetResult();
             LastErrorMessage = string.Empty;
+            if (ServerApiClient.Enabled)
+            {
+                try
+                {
+                    var result = ServerApiClient.ChangePasswordAsync(oldPassword, newPassword).GetAwaiter().GetResult();
+                    LastErrorMessage = result.Error;
+                    return result.Success;
+                }
+                catch (InvalidOperationException ex)
+                {
+                    LastErrorMessage = ex.Message;
+                }
+                catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or System.Text.Json.JsonException)
+                {
+                    LastErrorMessage = "Không thể kết nối hoặc đọc phản hồi khi đổi mật khẩu. Vui lòng thử lại.";
+                }
+                return false;
+            }
             if (userId <= 0)
             {
                 LastErrorMessage = "Phiên người dùng không hợp lệ.";

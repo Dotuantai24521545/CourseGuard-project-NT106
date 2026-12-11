@@ -19,6 +19,7 @@
     const MAX_STUDENTS = 5;
     const TEACHER_ROLE = "teacher";
     const STUDENT_ROLE = "student";
+    const SCREEN_KEY = "teacher-screen";
     const canvas = document.getElementById("mediaCanvas");
     const mainStage = document.getElementById("mainStage");
     const filmstrip = document.getElementById("filmstrip");
@@ -35,15 +36,26 @@
         screenStream: null,
         micEnabled: true,
         cameraEnabled: true,
+        handRaised: false,
         screenSharing: false,
         peers: new Map(),
         participants: new Map(),
         makingOffers: new Set(),
         pendingIceCandidates: new Map(),
+        // Signals are handled one at a time in arrival order (see handleSignal).
+        signalChain: Promise.resolve(),
         announcedPeerIds: new Set(),
         presenceTimers: [],
         currentScreenShareOwnerId: null,
         pendingScreenShareOwnerId: null,
+        screenShareStreamId: null,
+        // Pinning (like Meet/Teams): the pinned tile fills the stage, the rest go to the side.
+        // Until the user picks, a student sees the teacher pinned and a new screen share takes
+        // the stage; pinChosen records that the user pinned or unpinned something themselves.
+        pinChosen: false,
+        pinnedKey: null,
+        effectivePinnedKey: null,
+        screenShareShown: false,
         tileCache: new Map()
     };
 
@@ -182,7 +194,23 @@
             avatarName.className = "avatar-name";
 
             placeholder.append(avatarCircle, avatarName);
-            tile.append(video, placeholder);
+
+            const handBadge = document.createElement("div");
+            handBadge.className = "hand-badge";
+            handBadge.textContent = "✋ Giơ tay";
+
+            const pinButton = document.createElement("button");
+            pinButton.type = "button";
+            pinButton.className = "pin-button";
+            pinButton.addEventListener("click", (event) => {
+                event?.stopPropagation?.();
+                togglePin(tile.dataset.peerId);
+            });
+            // Bottom-right label with the account's role, so the teacher (and whose screen is
+            // shown) is easy to tell apart from the students.
+            const roleBadge = document.createElement("div");
+            roleBadge.className = "role-badge";
+            tile.append(video, placeholder, handBadge, pinButton, roleBadge);
             state.tileCache.set(key, tile);
         } else {
             video = tile.querySelector("video");
@@ -195,6 +223,20 @@
         tile.classList.toggle("focused", !!options.focused);
         tile.classList.toggle("camera-off", !!options.cameraOff);
         tile.classList.toggle("strip-tile", !!options.strip);
+        tile.classList.toggle("hand-raised", !!options.handRaised);
+        tile.classList.toggle("pinned", !!options.pinned);
+        const roleBadge = tile.querySelector(".role-badge");
+        if (roleBadge) {
+            const role = String(options.role || "").toLowerCase();
+            roleBadge.textContent = role === TEACHER_ROLE ? "Teacher" : role === STUDENT_ROLE ? "Student" : "";
+            roleBadge.classList.toggle("teacher", role === TEACHER_ROLE);
+            roleBadge.classList.toggle("hidden", !roleBadge.textContent);
+        }
+        const pinButton = tile.querySelector(".pin-button");
+        if (pinButton) {
+            pinButton.textContent = options.pinned ? "📌 Bỏ ghim" : "📌 Ghim";
+            pinButton.title = options.pinned ? "Bỏ ghim, trở về lưới" : "Ghim để phóng to";
+        }
         video.muted = !!options.muted;
 
         if (video.srcObject !== (stream || null)) {
@@ -223,6 +265,18 @@
         if (tile.parentElement !== parent) {
             parent.appendChild(tile);
         }
+        resumeTileVideo(tile);
+    }
+
+    // The browser pauses a video element when detachUnusedTiles takes its tile out of the page, and
+    // putting the tile back does not restart it (autoplay only applies when a new source loads).
+    // Tiles are cached and come back with the same stream, so without this a tile shown again after
+    // a screen share stays frozen, and a participant's audio, which plays through it, stays silent.
+    function resumeTileVideo(tile) {
+        const video = tile.querySelector("video");
+        if (video?.srcObject && video.paused) {
+            video.play()?.catch?.(() => { });
+        }
     }
 
     function detachUnusedTiles(activeKeys) {
@@ -233,62 +287,102 @@
         }
     }
 
+    function teacherParticipantKey() {
+        for (const participant of state.participants.values()) {
+            if (participant.role === TEACHER_ROLE) return makePeerKey(participant.id);
+        }
+        return null;
+    }
+
+    // Which tile fills the stage, or null for the plain grid.
+    function resolvePinnedKey(availableKeys, hasScreenShare) {
+        if (state.pinChosen) {
+            if (!state.pinnedKey) return null;
+            if (availableKeys.has(state.pinnedKey)) return state.pinnedKey;
+            // The pinned person left or the pinned screen ended: back to the default.
+            state.pinChosen = false;
+            state.pinnedKey = null;
+        }
+        if (hasScreenShare) return SCREEN_KEY;
+        if (isStudent()) {
+            const teacherKey = teacherParticipantKey();
+            if (teacherKey && availableKeys.has(teacherKey)) return teacherKey;
+        }
+        return null;
+    }
+
+    function togglePin(key) {
+        const target = key === undefined || key === null ? null : makePeerKey(key);
+        state.pinChosen = true;
+        state.pinnedKey = target && target !== state.effectivePinnedKey ? target : null;
+        renderLayout();
+        post("pin-changed", { pinned: state.effectivePinnedKey });
+    }
+
     function renderLayout() {
         if (!canvas || !mainStage || !filmstrip || !state.config) return;
 
-        const activeKeys = new Set();
-        const localName = state.config.displayName || "Bạn";
-        const localKey = makePeerKey(state.config.userId || "local");
-        const localTile = createTile(localKey, localName, state.localStream, {
-            muted: true,
-            cameraOff: !state.cameraEnabled,
-            strip: state.screenSharing && !!state.screenStream
-        });
-        activeKeys.add(localKey);
-
-        const remoteTiles = [];
-        for (const participant of state.participants.values()) {
-            const participantKey = makePeerKey(participant.id);
-            if (state.screenSharing && state.screenStream && isRemoteScreenOwner(participantKey)) {
-                continue;
-            }
-
-            const tile = createTile(participantKey, participant.displayName, participant.cameraStream || participant.stream || null, {
-                cameraOff: participant.cameraEnabled === false,
-                strip: state.screenSharing && !!state.screenStream
-            });
-            activeKeys.add(participantKey);
-            remoteTiles.push(tile);
-        }
-
         const hasScreenShare = state.screenSharing && !!state.screenStream;
-        canvas.classList.toggle("screen-share", hasScreenShare);
-        canvas.classList.toggle("has-filmstrip", !hasScreenShare && remoteTiles.length > 0);
-        canvas.classList.toggle("screen-share-mode", hasScreenShare);
+        // A new presentation takes the stage even if the user had pinned someone, as in Meet.
+        if (hasScreenShare && !state.screenShareShown) {
+            state.pinChosen = false;
+            state.pinnedKey = null;
+        }
+        state.screenShareShown = hasScreenShare;
+
+        const localKey = makePeerKey(state.config.userId || "local");
+        // Raised hands come first so the teacher sees them even when the side column is full.
+        const participantsInOrder = [...state.participants.values()]
+            .sort((a, b) => (b.handRaised === true) - (a.handRaised === true));
+        const availableKeys = new Set([localKey, ...participantsInOrder.map((participant) => makePeerKey(participant.id))]);
+        if (hasScreenShare) availableKeys.add(SCREEN_KEY);
+        const pinned = resolvePinnedKey(availableKeys, hasScreenShare);
+        state.effectivePinnedKey = pinned;
+        const placement = (key) => ({ pinned: pinned === key, focused: pinned === key, strip: !!pinned && pinned !== key });
+
+        const tiles = [];
+        const localName = state.config.displayName || "Bạn";
+        tiles.push([localKey, createTile(localKey, localName, state.localStream, {
+            muted: true,
+            role: state.config.role,
+            handRaised: state.handRaised,
+            cameraOff: !state.cameraEnabled,
+            ...placement(localKey)
+        })]);
 
         if (hasScreenShare) {
             const owner = state.participants.get(makePeerKey(state.currentScreenShareOwnerId || ""));
             const screenTitle = owner?.displayName ? `Màn hình ${owner.displayName}` : "Màn hình giáo viên";
-            const screenTile = createTile("teacher-screen", screenTitle, state.screenStream, {
+            tiles.unshift([SCREEN_KEY, createTile(SCREEN_KEY, screenTitle, state.screenStream, {
                 screen: true,
-                focused: true,
-                cameraOff: false
-            });
-            activeKeys.add("teacher-screen");
-            moveTile(mainStage, screenTile);
-            moveTile(filmstrip, localTile);
-            for (const tile of remoteTiles.slice(0, 5)) {
-                moveTile(filmstrip, tile);
-            }
-            detachUnusedTiles(activeKeys);
-            return;
+                role: owner?.role || (isTeacher() ? TEACHER_ROLE : ""),
+                cameraOff: false,
+                ...placement(SCREEN_KEY)
+            })]);
         }
 
-        moveTile(mainStage, localTile);
-        for (const tile of remoteTiles) {
-            moveTile(mainStage, tile);
+        // The presenter keeps a camera tile beside the screen: their audio plays through it, so
+        // hiding it would silence them for the whole presentation. Every tile stays in the page
+        // for the same reason; the side column scrolls instead.
+        for (const participant of participantsInOrder) {
+            const participantKey = makePeerKey(participant.id);
+            tiles.push([participantKey, createTile(participantKey, participant.displayName, participant.cameraStream || participant.stream || null, {
+                cameraOff: participant.cameraEnabled === false,
+                role: participant.role,
+                handRaised: participant.handRaised === true,
+                ...placement(participantKey)
+            })]);
         }
-        detachUnusedTiles(activeKeys);
+
+        canvas.classList.toggle("pinned-layout", !!pinned);
+        canvas.classList.toggle("screen-share", pinned === SCREEN_KEY);
+        canvas.classList.toggle("screen-share-mode", pinned === SCREEN_KEY);
+        canvas.classList.toggle("has-filmstrip", false);
+
+        for (const [key, tile] of tiles) {
+            moveTile(pinned && key !== pinned ? filmstrip : mainStage, tile);
+        }
+        detachUnusedTiles(new Set(tiles.map(([key]) => key)));
     }
 
     async function start() {
@@ -366,11 +460,25 @@
             post("media-warning", { kind: "system", reason: "Không tìm thấy thiết bị thu âm/hình khả dụng. Kết nối chế độ chỉ nghe/xem." });
         }
 
+        // Start with what the user picked before joining (both on when nothing was picked). A
+        // device that is missing stays off whatever was picked.
+        const wantMic = state.config.micEnabled !== false;
+        const wantCamera = state.config.cameraEnabled !== false;
+        if (audioTrack) audioTrack.enabled = wantMic;
+        if (videoTrack) videoTrack.enabled = wantCamera;
+
         state.localStream = stream;
         state.localAudioTrack = audioTrack;
         state.localCameraTrack = videoTrack;
-        state.micEnabled = !!audioTrack;
-        state.cameraEnabled = !!videoTrack;
+        state.micEnabled = !!audioTrack && wantMic;
+        state.cameraEnabled = !!videoTrack && wantCamera;
+        // The native buttons show this state, so they never say "off" while a device is live.
+        post("local-media-state", {
+            mic: state.micEnabled,
+            camera: state.cameraEnabled,
+            hasMic: !!audioTrack,
+            hasCamera: !!videoTrack
+        });
         renderLayout();
     }
 
@@ -394,6 +502,7 @@
             r: state.config.role,
             c: state.cameraEnabled ? 1 : 0,
             m: state.micEnabled ? 1 : 0,
+            h: state.handRaised ? 1 : 0,
             t: state.joinedAt
         };
     }
@@ -416,6 +525,8 @@
             displayName: payload.n || payload.displayName || row.sender_name || row.sender_id,
             cameraEnabled: payload.c === undefined ? payload.cameraEnabled !== false : payload.c === 1,
             micEnabled: payload.m === undefined ? payload.micEnabled !== false : payload.m === 1,
+            // Only presence and hand messages carry h; other signals leave the hand as it was.
+            handRaised: payload.h === undefined ? undefined : payload.h === 1,
             cameraStream: null,
             screenStream: null,
             stream: null
@@ -436,6 +547,18 @@
         const tracks = state.localStream?.getTracks() || [];
         for (const track of tracks) {
             peer.addTrack(track, state.localStream);
+        }
+
+        // The teacher writes every offer, and an offer only carries the media kinds it has a
+        // transceiver for. Without this a teacher with no microphone (or camera) would send an offer
+        // with no audio (or video) section, and the student's microphone (or camera) could never
+        // be sent back. Receive-only transceivers keep both sections in the offer.
+        if (isTeacher()) {
+            for (const kind of ["audio", "video"]) {
+                if (!tracks.some((track) => track.kind === kind)) {
+                    peer.addTransceiver(kind, { direction: "recvonly" });
+                }
+            }
         }
 
         if (isTeacher() && state.screenSharing && state.screenTrack && state.screenStream) {
@@ -469,7 +592,7 @@
                 cameraEnabled: true,
                 micEnabled: true
             };
-            const isScreenTrack = event.track.kind === "video" && isScreenTrackEvent(key, participant);
+            const isScreenTrack = event.track.kind === "video" && isScreenTrackEvent(key, participant, stream);
             if (isScreenTrack) {
                 participant.screenStream = stream;
                 if (isRemoteScreenOwner(key) || state.pendingScreenShareOwnerId === key) {
@@ -503,12 +626,18 @@
         return peer;
     }
 
-    function isScreenTrackEvent(peerId, participant) {
+    function isScreenTrackEvent(peerId, participant, stream) {
         if (!state.screenSharing && !state.pendingScreenShareOwnerId && !state.currentScreenShareOwnerId) {
             return false;
         }
 
         if (state.pendingScreenShareOwnerId === peerId || isRemoteScreenOwner(peerId)) {
+            // The presenter announces the id of the stream it shares; the track arrives in a stream
+            // with that id. Guessing from "already has a camera" misfiles the screen as the camera
+            // when the presenter has no camera.
+            if (state.screenShareStreamId && stream?.id) {
+                return stream.id === state.screenShareStreamId;
+            }
             return !!participant?.cameraStream;
         }
 
@@ -530,6 +659,7 @@
         state.participants.set(participant.id, {
             ...existing,
             ...participant,
+            handRaised: participant.handRaised ?? existing.handRaised ?? false,
             cameraStream: existing.cameraStream || existing.stream || null,
             screenStream: existing.screenStream || null,
             stream: existing.stream || null
@@ -542,13 +672,34 @@
         const key = makePeerKey(peerId);
         const peer = createPeerConnection(key);
         if (!peer.remoteDescription) {
-            const queue = state.pendingIceCandidates.get(key) || [];
-            queue.push(candidatePayload);
-            state.pendingIceCandidates.set(key, queue);
+            queueIceCandidate(key, candidatePayload);
             return;
         }
 
-        await peer.addIceCandidate(new RTCIceCandidate(candidatePayload));
+        await addIceCandidateSafely(key, peer, candidatePayload);
+    }
+
+    function queueIceCandidate(key, candidatePayload) {
+        const queue = state.pendingIceCandidates.get(key) || [];
+        queue.push(candidatePayload);
+        state.pendingIceCandidates.set(key, queue);
+    }
+
+    // A candidate can lose its remote description while being added (a renegotiation rolled it
+    // back): keep it for the next description instead of failing. Any other rejection only means
+    // this one candidate is unusable (e.g. from an older offer); ICE carries on with the rest, so it
+    // is logged rather than shown to the user as a classroom error.
+    async function addIceCandidateSafely(key, peer, candidatePayload) {
+        try {
+            await peer.addIceCandidate(new RTCIceCandidate(candidatePayload));
+        } catch (error) {
+            if (state.peers.get(key) !== peer) return;
+            if (!peer.remoteDescription) {
+                queueIceCandidate(key, candidatePayload);
+                return;
+            }
+            post("log", { message: `Skipped ICE candidate from ${key}: ${error?.message || error}` });
+        }
     }
 
     async function flushPendingIceCandidates(peerId) {
@@ -561,7 +712,7 @@
 
         state.pendingIceCandidates.delete(key);
         for (const candidatePayload of queue) {
-            await peer.addIceCandidate(new RTCIceCandidate(candidatePayload));
+            await addIceCandidateSafely(key, peer, candidatePayload);
         }
     }
 
@@ -597,7 +748,17 @@
             && peer.connectionState !== "completed";
     }
 
-    async function handleSignal(row) {
+    // The signaling client delivers messages without waiting for the previous one. Handling an
+    // offer awaits several steps, so a second offer (the teacher re-offers on every presence
+    // re-announce) or an ICE candidate could interleave with it and see a half-applied or rolled
+    // back description. Chain them so each signal starts after the previous one finished.
+    function handleSignal(row) {
+        const run = state.signalChain.then(() => processSignal(row));
+        state.signalChain = run.catch(() => { });
+        return run;
+    }
+
+    async function processSignal(row) {
         try {
             const type = row.signal_type;
             const senderId = String(row.sender_id);
@@ -619,9 +780,20 @@
                 return;
             }
 
+            if (type === "hand-state") {
+                const before = state.participants.get(senderId)?.handRaised === true;
+                const participant = upsertRemoteParticipant(row);
+                const raised = row.payload?.h === 1;
+                if (raised !== before) {
+                    post("hand-state", { userId: senderId, displayName: participant.displayName, role: participant.role, raised });
+                }
+                return;
+            }
+
             if (type === "screen-share-state") {
                 state.screenSharing = !!row.payload?.sharing;
                 state.currentScreenShareOwnerId = state.screenSharing ? senderId : null;
+                state.screenShareStreamId = state.screenSharing ? (row.payload?.streamId || null) : null;
                 if (state.screenSharing) {
                     state.pendingScreenShareOwnerId = senderId;
                     const hasScreenStream = syncRemoteScreenStream(senderId);
@@ -716,7 +888,12 @@
         }
 
         const isNewParticipant = !state.participants.has(participant.id);
+        const handWasRaised = state.participants.get(participant.id)?.handRaised === true;
         upsertRemoteParticipant(row);
+        // A presence re-announce carries the hand too (e.g. the teacher reconnected meanwhile).
+        if (participant.handRaised === true && !handWasRaised) {
+            post("hand-state", { userId: participant.id, displayName: participant.displayName, role: participant.role, raised: true });
+        }
         post("participant-joined", {
             userId: participant.id,
             role: participant.role,
@@ -769,6 +946,13 @@
         await state.signaling?.send("media-state", { m: state.micEnabled ? 1 : 0, c: state.cameraEnabled ? 1 : 0 });
     }
 
+    async function setHandRaised(raised) {
+        if (!isStudent()) return;
+        state.handRaised = !!raised;
+        renderLayout();
+        await state.signaling?.send("hand-state", { h: state.handRaised ? 1 : 0 });
+    }
+
     async function startScreenShare() {
         if (!isTeacher()) {
             post("screen-share-denied", { reason: "Chỉ giáo viên được chia sẻ màn hình." });
@@ -815,7 +999,7 @@
             if (failed) throw failed.reason;
 
             screenTrack.onended = () => void stopScreenShare();
-            await state.signaling?.send("screen-share-state", { sharing: true, ownerId: state.config.userId });
+            await state.signaling?.send("screen-share-state", { sharing: true, ownerId: state.config.userId, streamId: displayStream.id });
             post("screen-share-started");
             post("screen-share-track-ready", { userId: state.config.userId });
             postState("screen-share-started");
@@ -938,7 +1122,11 @@
             tile.remove();
         }
         state.tileCache.clear();
-        canvas?.classList.remove("has-filmstrip", "screen-share", "screen-share-mode");
+        canvas?.classList.remove("has-filmstrip", "screen-share", "screen-share-mode", "pinned-layout");
+        state.pinChosen = false;
+        state.pinnedKey = null;
+        state.effectivePinnedKey = null;
+        state.screenShareShown = false;
 
         await state.signaling?.stop();
         state.signaling = null;
@@ -978,7 +1166,9 @@
         toggleScreenShare,
         setLayoutMode,
         applyTeacherMute,
-        kickByTeacher
+        kickByTeacher,
+        setHandRaised,
+        togglePin
     };
 
     post("loaded");

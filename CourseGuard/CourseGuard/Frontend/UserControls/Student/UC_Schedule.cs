@@ -603,22 +603,27 @@ namespace CourseGuard.Frontend.UserControls.Student
                 return;
             }
 
-            string sessionName = string.IsNullOrWhiteSpace(session.Title) ? session.CourseName : session.Title;
-            int? userId = UserSessionContext.CurrentUserId > 0 ? UserSessionContext.CurrentUserId : null;
-            string username = UserSessionContext.CurrentUsername ?? "không xác định";
-            _authController.LogUserActivity(userId, "ONLINE_SESSION_JOIN", $"Người dùng {username} tham gia lớp học online: {sessionName}", string.Empty);
-
             if (session.SessionId <= 0)
             {
                 MetaTheme.ShowModernDialog("Không xác định được buổi học cần tham gia.", "Thông báo");
                 return;
             }
 
+            string sessionName = string.IsNullOrWhiteSpace(session.Title) ? session.CourseName : session.Title;
+            if (!CourseGuard.Frontend.Forms.Classroom.ClassroomPreJoinDialog.TryAsk(FindForm(), sessionName, "Vào lớp", out bool initialCameraOn, out bool initialMicOn))
+                return;
+
+            int? userId = UserSessionContext.CurrentUserId > 0 ? UserSessionContext.CurrentUserId : null;
+            string username = UserSessionContext.CurrentUsername ?? "không xác định";
+            _authController.LogUserActivity(userId, "ONLINE_SESSION_JOIN", $"Người dùng {username} tham gia lớp học online: {sessionName}", string.Empty);
+
             var meetingForm = new CourseGuard.Frontend.Forms.Student.StudentNativeClassroomForm(
                 session.SessionId,
                 sessionName,
                 courseId: session.CourseId,
-                courseName: session.CourseName);
+                courseName: session.CourseName,
+                initialCameraOn: initialCameraOn,
+                initialMicOn: initialMicOn);
             meetingForm.FormClosed += (_, _) =>
             {
                 if (!IsDisposed && !Disposing)

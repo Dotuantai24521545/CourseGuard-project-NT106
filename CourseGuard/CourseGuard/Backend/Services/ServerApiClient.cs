@@ -150,6 +150,28 @@ public static class ServerApiClient
         challenge = result.GetProperty("challengeId").GetString();
         return LoginResultModel.MfaRequired(new UserModel { Username = username });
     }
+    public static async Task<(bool Success, string Error)> ChangePasswordAsync(string oldPassword, string newPassword)
+    {
+        using var response = await Transport.Value.PostAsJsonAsync("api/me/password", new { oldPassword, newPassword }).ConfigureAwait(false);
+        if (response.StatusCode == HttpStatusCode.BadRequest)
+        {
+            const string fallback = "Không thể đổi mật khẩu. Hãy kiểm tra mật khẩu cũ và yêu cầu của mật khẩu mới.";
+            try
+            {
+                var body = await response.Content.ReadFromJsonAsync<JsonElement>(JsonOptions).ConfigureAwait(false);
+                if (body.ValueKind == JsonValueKind.Object && body.TryGetProperty("error", out var error)
+                    && error.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(error.GetString()))
+                    return (false, error.GetString()!);
+            }
+            catch (JsonException) { }
+            catch (NotSupportedException) { }
+            return (false, fallback);
+        }
+
+        await EnsureSuccess(response, CancellationToken.None).ConfigureAwait(false);
+        return (await response.Content.ReadFromJsonAsync<bool>(JsonOptions).ConfigureAwait(false), string.Empty);
+    }
+
     public static async Task<bool> VerifyAsync(string otp)
     {
         if (challenge is null) return false;
