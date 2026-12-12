@@ -18,6 +18,10 @@
 
     const MAX_STUDENTS = 5;
     const CAMERA_MAX_BITRATE = 450_000;
+    const OFFER_RETRY_MS = 2500;
+    const ICE_CONNECT_TIMEOUT_MS = 12000;
+    const MAX_OFFER_RETRIES = 3;
+    const MAX_REPLAY_CANDIDATES = 32;
     const TEACHER_ROLE = "teacher";
     const STUDENT_ROLE = "student";
     const SCREEN_KEY = "teacher-screen";
@@ -46,8 +50,7 @@
         participants: new Map(),
         makingOffers: new Set(),
         pendingIceCandidates: new Map(),
-        // Signals are handled one at a time in arrival order (see handleSignal).
-        signalChain: Promise.resolve(),
+        signalChains: new Map(),
         announcedPeerIds: new Set(),
         presenceTimers: [],
         currentScreenShareOwnerId: null,
@@ -604,6 +607,7 @@
         });
 
         state.peers.set(key, peer);
+        peer.replayCandidates = [];
 
         const tracks = state.localStream?.getTracks() || [];
         for (const track of tracks) {
@@ -625,7 +629,11 @@
 
         peer.onicecandidate = (event) => {
             if (event.candidate) {
-                void state.signaling?.send("ice-candidate", minimizeIceCandidate(event.candidate), key);
+                const candidate = minimizeIceCandidate(event.candidate);
+                if (peer.replayCandidates.length < MAX_REPLAY_CANDIDATES)
+                    peer.replayCandidates.push(candidate);
+                void state.signaling?.send("ice-candidate", candidate, key).catch(error =>
+                    post("log", { message: `ICE send failed for ${key}: ${error.message}` }));
             }
         };
 
@@ -676,16 +684,58 @@
             if (participant) participant.connectionState = status;
             post("peer-state", { userId: key, state: status });
             if (status === "connected") {
+                window.clearTimeout(peer.connectTimer);
                 peer._courseGuardRestartedIce = false;
                 void limitCameraBitrate(peer, key);
-            } else if (status === "failed" && shouldInitiateOffer(key) && !peer._courseGuardRestartedIce) {
-                peer._courseGuardRestartedIce = true;
-                peer.restartIce();
+            } else if (status === "failed" || status === "disconnected") {
+                watchPeerConnection(key, peer, OFFER_RETRY_MS);
             }
             renderLayout();
         };
 
         return peer;
+    }
+
+    function watchPeerConnection(key, peer, timeout) {
+        if (!shouldInitiateOffer(key) || peer._courseGuardRestartedIce || peer.connectionState === "connected") return;
+        window.clearTimeout(peer.connectTimer);
+        peer.connectTimer = window.setTimeout(() => {
+            if (state.peers.get(key) !== peer || peer.connectionState === "connected"
+                || peer.signalingState !== "stable" || peer._courseGuardRestartedIce) return;
+            peer._courseGuardRestartedIce = true;
+            peer.restartIce();
+            void makeOffer(key).catch(error => post("log", { message: `ICE restart failed for ${key}: ${error.message}` }));
+        }, timeout);
+    }
+
+    async function replayDescription(key, peer, type, description) {
+        const candidates = peer.replayCandidates.slice();
+        await state.signaling?.send(type, description, key);
+        for (const candidate of candidates)
+            await state.signaling?.send("ice-candidate", candidate, key);
+    }
+
+    function retryOffer(key, peer, pending) {
+        peer.offerTimer = window.setTimeout(async () => {
+            if (state.peers.get(key) !== peer || peer.pendingOffer !== pending
+                || peer.signalingState !== "have-local-offer") return;
+            if (pending.retries >= MAX_OFFER_RETRIES) {
+                const participant = state.participants.get(key);
+                if (participant && peer.connectionState !== "connected") {
+                    participant.connectionState = "failed";
+                    renderLayout();
+                }
+                return;
+            }
+            pending.retries++;
+            try {
+                await replayDescription(key, peer, "offer", pending.description);
+            } catch (error) {
+                post("log", { message: `Offer retry failed for ${key}: ${error.message}` });
+            }
+            if (state.peers.get(key) === peer && peer.pendingOffer === pending)
+                retryOffer(key, peer, pending);
+        }, OFFER_RETRY_MS);
     }
 
     async function limitCameraBitrate(peer, key) {
@@ -729,7 +779,8 @@
         return {
             candidate: json.candidate,
             sdpMid: json.sdpMid,
-            sdpMLineIndex: json.sdpMLineIndex
+            sdpMLineIndex: json.sdpMLineIndex,
+            usernameFragment: json.usernameFragment
         };
     }
 
@@ -765,6 +816,8 @@
 
     function queueIceCandidate(key, candidatePayload) {
         const queue = state.pendingIceCandidates.get(key) || [];
+        if (queue.length >= MAX_REPLAY_CANDIDATES || queue.some(candidate =>
+            candidate.candidate === candidatePayload.candidate && candidate.sdpMid === candidatePayload.sdpMid)) return;
         queue.push(candidatePayload);
         state.pendingIceCandidates.set(key, queue);
     }
@@ -807,12 +860,19 @@
 
         try {
             const peer = createPeerConnection(key);
+            if (peer.signalingState !== "stable") return;
             const offer = await peer.createOffer();
+            peer.replayCandidates = [];
             await peer.setLocalDescription(offer);
-            await state.signaling?.send("offer", {
+            if (state.peers.get(key) !== peer || peer.signalingState !== "have-local-offer") return;
+            const description = {
                 type: peer.localDescription.type,
                 sdp: peer.localDescription.sdp
-            }, key);
+            };
+            const pending = { description, retries: 0 };
+            peer.pendingOffer = pending;
+            retryOffer(key, peer, pending);
+            await state.signaling?.send("offer", description, key);
         } finally {
             state.makingOffers.delete(key);
         }
@@ -838,13 +898,15 @@
             && peer.connectionState !== "completed";
     }
 
-    // The signaling client delivers messages without waiting for the previous one. Handling an
-    // offer awaits several steps, so a second offer (the teacher re-offers on every presence
-    // re-announce) or an ICE candidate could interleave with it and see a half-applied or rolled
-    // back description. Chain them so each signal starts after the previous one finished.
     function handleSignal(row) {
-        const run = state.signalChain.then(() => processSignal(row));
-        state.signalChain = run.catch(() => { });
+        // Preserve SDP/ICE order for one peer without blocking everybody else joining.
+        const key = String(row.sender_id);
+        const previous = state.signalChains.get(key) || Promise.resolve();
+        const run = previous.then(() => processSignal(row));
+        state.signalChains.set(key, run);
+        void run.finally(() => {
+            if (state.signalChains.get(key) === run) state.signalChains.delete(key);
+        }).catch(() => { });
         return run;
     }
 
@@ -925,6 +987,10 @@
             if (type === "offer") {
                 upsertRemoteParticipant(row);
                 const peer = createPeerConnection(senderId);
+                if (peer.signalingState === "stable" && peer.answeredOffer?.sdp === row.payload.sdp) {
+                    await replayDescription(senderId, peer, "answer", peer.answeredOffer.answer);
+                    return;
+                }
                 const isPolite = !shouldInitiateOffer(senderId);
                 const offerCollision = state.makingOffers.has(makePeerKey(senderId)) || peer.signalingState !== "stable";
 
@@ -934,9 +1000,12 @@
                 }
 
                 if (offerCollision && isPolite) {
+                    window.clearTimeout(peer.offerTimer);
+                    peer.pendingOffer = null;
                     await peer.setLocalDescription({ type: "rollback" });
                 }
 
+                peer.replayCandidates = [];
                 await peer.setRemoteDescription(new RTCSessionDescription(row.payload));
                 if (!peer._courseGuardMicrophoneSender) {
                     const microphone = peer.getTransceivers().find(item => item.receiver.track.kind === "audio");
@@ -956,19 +1025,24 @@
                 await flushPendingIceCandidates(senderId);
                 const answer = await peer.createAnswer();
                 await peer.setLocalDescription(answer);
-                await state.signaling?.send("answer", {
+                const answerPayload = {
                     type: peer.localDescription.type,
                     sdp: peer.localDescription.sdp
-                }, senderId);
+                };
+                peer.answeredOffer = { sdp: row.payload.sdp, answer: answerPayload };
+                await state.signaling?.send("answer", answerPayload, senderId);
                 return;
             }
 
             if (type === "answer") {
                 upsertRemoteParticipant(row);
                 const peer = state.peers.get(senderId);
-                if (peer && peer.signalingState !== "stable") {
+                if (peer?.signalingState === "have-local-offer") {
                     await peer.setRemoteDescription(new RTCSessionDescription(row.payload));
+                    window.clearTimeout(peer.offerTimer);
+                    peer.pendingOffer = null;
                     await flushPendingIceCandidates(senderId);
+                    watchPeerConnection(senderId, peer, ICE_CONNECT_TIMEOUT_MS);
                 }
                 return;
             }
@@ -1015,12 +1089,11 @@
             });
         }
 
-        if (shouldSendOffer(participant.id)) {
-            await makeOffer(participant.id);
-        }
-
         if (isNewParticipant) {
             await state.signaling?.send("participant-join", compactParticipantPayload(), participant.id);
+        }
+        if (shouldSendOffer(participant.id)) {
+            await makeOffer(participant.id);
         }
     }
 
@@ -1225,8 +1298,11 @@
         const key = makePeerKey(peerId);
         const peer = state.peers.get(key);
         if (peer) {
+            window.clearTimeout(peer.offerTimer);
+            window.clearTimeout(peer.connectTimer);
             peer.onicecandidate = null;
             peer.ontrack = null;
+            peer.onnegotiationneeded = null;
             peer.onconnectionstatechange = null;
             peer.close();
             state.peers.delete(key);

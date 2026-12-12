@@ -220,7 +220,7 @@ async function loadClassroom(role, devices, extraConfig = {}) {
         async stop() { }
     }
     const sandbox = {
-        console, setTimeout, clearTimeout, Promise,
+        console, setTimeout: (fn, ms) => setTimeout(fn, ms === 2500 || ms === 12000 ? 60 : ms), clearTimeout, Promise,
         document,
         navigator: {
             mediaDevices: {
@@ -537,8 +537,13 @@ async function fourthPeerFailureDoesNotResetClassroom() {
         && !!otherVideo,
         "classroom: a fourth peer's signaling error leaves the working class and all tiles in place",
         `errors=${page.errors().map(e => e.reason).join("|")}, tiles=${page.document.roots.mainStage.children.length}, video=${!!otherVideo}`);
-    check(page.peers[2].iceRestarts === 1 && page.document.tile("4").classList.contains("video-interrupted"),
-        "classroom: a failed peer retries ICE once and shows which tile lost video");
+    check(page.document.tile("4").classList.contains("video-interrupted"),
+        "classroom: a failed peer shows which tile lost video");
+    await page.deliver(groupStudent(4, "answer", { type: "answer", sdp: "accepted-answer" }));
+    page.peers[2].changeConnectionState("disconnected");
+    await delay(100);
+    check(page.peers[2].iceRestarts === 1 && page.peers[0].iceRestarts === 0,
+        "classroom: a stalled connection restarts only that pair");
     page.peers[2].changeConnectionState("connected");
     const cameraRequest = page.requestedMedia.find(item => item.video)?.video;
     check(!page.document.tile("4").classList.contains("video-interrupted")
@@ -546,6 +551,35 @@ async function fourthPeerFailureDoesNotResetClassroom() {
         && page.peers[0].senders.get("video").parameters?.encodings[0].maxBitrate === 450_000,
         "classroom: the tile recovers and outgoing camera traffic is capped");
     await page.api.cleanup();
+}
+
+async function classroomRetriesLostHandshake() {
+    const teacher = await loadClassroom("teacher", ["audio", "video"]);
+    const student = await loadClassroom("student", ["audio", "video"]);
+    await teacher.deliver(presence(2, true));
+    const peer = teacher.peers[0];
+    const candidate = { candidate: "candidate-test", sdpMid: "0", usernameFragment: "session" };
+    peer.onicecandidate({ candidate: { toJSON: () => candidate } });
+    const first = teacher.sent.find(item => item.type === "offer");
+    await student.deliver(fromTeacher("offer", first.payload));
+    await delay(175);
+    const retry = teacher.sent.filter(item => item.type === "offer").at(-1);
+    check(retry !== first && retry.payload.sdp === first.payload.sdp
+        && teacher.sent.filter(item => item.type === "ice-candidate").length >= 2,
+        "classroom: a missing answer resends the original offer and ICE");
+    const remoteDescription = student.peers[0].remoteDescription;
+    await student.deliver(fromTeacher("offer", retry.payload));
+    const answers = student.sent.filter(item => item.type === "answer");
+    check(answers.length === 2 && student.peers[0].remoteDescription === remoteDescription,
+        "classroom: repeated offer replays the answer without reapplying SDP");
+    await teacher.deliver(groupStudent(2, "answer", answers.at(-1).payload));
+    peer.changeConnectionState("connected");
+    const offers = teacher.sent.filter(item => item.type === "offer").length;
+    await delay(80);
+    check(teacher.sent.filter(item => item.type === "offer").length === offers && peer.iceRestarts === 0,
+        "classroom: successful negotiation cancels outstanding retries");
+    await teacher.api.cleanup();
+    await student.api.cleanup();
 }
 
 async function studentRaisesHand() {
@@ -671,6 +705,7 @@ async function tilesShowRoleLabels() {
     await twoStudentsChooseSingleOfferer();
     await fourPeopleOpenGalleryAndPreserveCameraState();
     await fourthPeerFailureDoesNotResetClassroom();
+    await classroomRetriesLostHandshake();
     await studentRaisesHand();
     await teacherSeesRaisedHand();
     await studentSeesTeacherPinnedAndCanUnpin();
