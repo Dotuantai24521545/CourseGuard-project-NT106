@@ -131,8 +131,9 @@ app.Services.GetRequiredService<ClassroomApi>().Map(app,api);
 api.MapPost("/me/password", async (ChangePasswordRequest request, HttpContext ctx, CourseGuardDbContext db) =>
 {
     var user = db.GetUserById(UserId(ctx.User))!;
-    if (request.NewPassword is null || !AdminUsersApi.StrongPassword(request.NewPassword))
-        return Results.BadRequest(new { error = "Mật khẩu mới phải dài 8–512 ký tự và có chữ hoa, chữ thường, chữ số và ký tự đặc biệt." });
+    var passwordError = AdminUsersApi.PasswordError(request.NewPassword);
+    if (request.NewPassword is null || passwordError is not null)
+        return Results.BadRequest(new { error = passwordError });
     if (request.OldPassword is null || !PasswordHasher.VerifyPassword(request.OldPassword, user.PasswordHash))
         return Results.BadRequest(new { error = "Mật khẩu cũ không chính xác." });
     if (PasswordHasher.VerifyPassword(request.NewPassword, user.PasswordHash))

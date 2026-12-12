@@ -10,6 +10,7 @@ using CourseGuard.Backend.Data;
 // Remove SqlClient
 using CourseGuard.Backend.Models;
 using CourseGuard.Backend.Security;
+using CourseGuard.Backend.Services;
 using CourseGuard.Frontend.Theme;
 using System;
 using System.Data; // Keep for rare cases, but mostly replaced
@@ -20,6 +21,10 @@ namespace CourseGuard.Frontend.UserControls.Admin
     public partial class UC_UsersManage : UserControl
     {
         private readonly CourseGuard.Backend.Controllers.UserController _userService;
+        private readonly Button _viewEnrollments = new()
+        {
+            Text = "Khóa học đã ghi danh", AutoSize = true, Tag = "secondary"
+        };
 
         public UC_UsersManage()
         {
@@ -29,7 +34,8 @@ namespace CourseGuard.Frontend.UserControls.Admin
 
             // Rounded buttons (matching Courses tab style)
             RoundedButtonHelper.Apply(10,
-                btn_insert, btn_delete, btn_search, btn_Approve);
+                btn_insert, btn_delete, btn_search, btn_Approve, _viewEnrollments);
+            _viewEnrollments.Click += async (_, _) => await ShowEnrollmentsAsync();
 
             // Default: Empty grid, only load on search
             dataGridView1.ReadOnly = true;
@@ -45,6 +51,7 @@ namespace CourseGuard.Frontend.UserControls.Admin
             this.cb_roleID.Items.Insert(0, "ALL");
             this.cb_roleID.SelectedIndex = 0;
             this.cb_StatusFilter.SelectedIndex = 0; // "ALL"
+            Load += async (_, _) => await LoadDataAsync();
         }
 
         private void ApplyThemeStyle()
@@ -132,6 +139,7 @@ namespace CourseGuard.Frontend.UserControls.Admin
             btn_delete.Margin = new Padding(10, 0, 0, 0);
             btn_insert.Margin = new Padding(10, 0, 0, 0);
             
+            flp.Controls.Add(_viewEnrollments);
             flp.Controls.Add(btn_Approve);
             flp.Controls.Add(btn_search);
             flp.Controls.Add(btn_delete);
@@ -339,6 +347,58 @@ namespace CourseGuard.Frontend.UserControls.Admin
             cb_roleID.SelectedIndex = -1;
         }
 
+        private async Task ShowEnrollmentsAsync()
+        {
+            if (dataGridView1.SelectedRows.Count == 0)
+            {
+                MetaTheme.ShowModernDialog("Chọn một sinh viên trong danh sách.");
+                return;
+            }
+
+            int userId = Convert.ToInt32(dataGridView1.SelectedRows[0].Cells["Id"].Value);
+            _viewEnrollments.Enabled = false;
+            try
+            {
+                var enrollments = ServerApiClient.Enabled
+                    ? await ServerApiClient.GetAsync<List<EnrollmentModel>>($"api/admin/users/{userId}/enrollments")
+                    : await Task.Run(() => new CourseGuardDbContext("").GetEnrollmentsByStudent(userId));
+                if (IsDisposed) return;
+                using var dialog = new Form
+                {
+                    Text = "Khóa học đã ghi danh",
+                    ClientSize = new System.Drawing.Size(720, 380),
+                    StartPosition = FormStartPosition.CenterParent
+                };
+                var grid = new DataGridView
+                {
+                    Dock = DockStyle.Fill, ReadOnly = true, AllowUserToAddRows = false,
+                    AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill
+                };
+                grid.Columns.Add("course", "Khóa học");
+                grid.Columns.Add("teacher", "Giảng viên");
+                grid.Columns.Add("status", "Trạng thái");
+                foreach (var enrollment in enrollments)
+                    grid.Rows.Add(enrollment.CourseName, enrollment.TeacherName, enrollment.Status);
+                if (enrollments.Count == 0)
+                    MetaTheme.ShowModernDialog("Người dùng này chưa có yêu cầu ghi danh.");
+                else
+                {
+                    dialog.Controls.Add(grid);
+                    AppColors.ApplyTheme(dialog);
+                    dialog.ShowDialog(FindForm());
+                }
+            }
+            catch (Exception)
+            {
+                if (!IsDisposed)
+                    MetaTheme.ShowModernDialog("Không tải được danh sách ghi danh. Vui lòng thử lại.");
+            }
+            finally
+            {
+                if (!IsDisposed) _viewEnrollments.Enabled = true;
+            }
+        }
+
         private async void btn_Approve_Click(object? sender, EventArgs e)
         {
             if (dataGridView1.SelectedRows.Count > 0)
@@ -367,10 +427,10 @@ namespace CourseGuard.Frontend.UserControls.Admin
                                 bool success = await _userService.ApproveUserRequestAsync(userId, action);
                                 if (success)
                                 {
+                                    await LoadDataAsync();
                                     CourseGuard.Frontend.Theme.MetaTheme.ShowModernDialog(action == "RESET"
                                         ? "Đã gửi mật khẩu tạm thời qua email cho user."
                                         : "Thực hiện thành công!");
-                                    await LoadDataAsync();
                                 }
                                 else
                                 {

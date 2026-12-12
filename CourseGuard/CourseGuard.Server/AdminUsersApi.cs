@@ -31,6 +31,12 @@ internal static class AdminUsersApi
         });
         admin.MapGet("/users", (string? status, string? role, CourseGuardDbContext db) =>
             db.SearchUsers(status ?? "ALL", role ?? "ALL").Select(SafeUser));
+        admin.MapGet("/users/{id:int}/enrollments", (int id, CourseGuardDbContext db) =>
+            db.GetEnrollmentsByStudent(id).Select(enrollment => new
+            {
+                enrollment.CourseId, enrollment.CourseName, enrollment.TeacherName,
+                enrollment.Status, enrollment.JoinedAt
+            }));
         admin.MapGet("/users/pending", (CourseGuardDbContext db) =>
             db.GetUsersByStatus("PENDING", "RESET_REQUEST").Select(SafeUser));
         admin.MapGet("/users/by-role/{role}", (string role, CourseGuardDbContext db) =>
@@ -82,9 +88,20 @@ internal static class AdminUsersApi
             return Results.Ok(true);
         });
     }
-    internal static bool StrongPassword(string password) => password.Length is >= 8 and <= 512
-        && password.Any(char.IsUpper) && password.Any(char.IsLower) && password.Any(char.IsDigit)
-        && password.Any(c => !char.IsLetterOrDigit(c));
+    internal static bool StrongPassword(string? password) => PasswordError(password) is null;
+
+    internal static string? PasswordError(string? password)
+    {
+        if (password is null) return "Vui lòng nhập mật khẩu.";
+
+        var missing = new List<string>();
+        if (password.Length is < 8 or > 512) missing.Add("độ dài từ 8 đến 512 ký tự");
+        if (!password.Any(char.IsUpper)) missing.Add("ít nhất một chữ hoa");
+        if (!password.Any(char.IsLower)) missing.Add("ít nhất một chữ thường");
+        if (!password.Any(char.IsDigit)) missing.Add("ít nhất một chữ số");
+        if (!password.Any(c => !char.IsLetterOrDigit(c))) missing.Add("ít nhất một ký tự đặc biệt (ví dụ @ hoặc !)");
+        return missing.Count == 0 ? null : $"Mật khẩu cần có {string.Join(", ", missing)}.";
+    }
     private static object SafeUser(UserModel u) => new { u.Id, u.Username, u.FullName, u.Email, u.Role, u.Status, u.AvatarPath };
     private static int Actor(HttpContext ctx) => int.Parse(ctx.User.FindFirstValue(ClaimTypes.NameIdentifier)!);
     private static void Audit(CourseGuardDbContext db, HttpContext ctx, string action, string details) =>

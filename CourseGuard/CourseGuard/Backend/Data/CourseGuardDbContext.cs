@@ -2053,7 +2053,7 @@ namespace CourseGuard.Backend.Data
                 using var command = new NpgsqlCommand(query, connection);
                 command.Parameters.AddWithValue("@course_id", courseId);
                 command.Parameters.AddWithValue("@difficulty", QuestionMetadataNormalizer.NormalizeDifficulty(item.Difficulty));
-                command.Parameters.AddWithValue("@chapter", QuestionMetadataNormalizer.NormalizeChapter(item.Chapter) ?? (object)DBNull.Value);
+                command.Parameters.AddWithValue("@chapter", NpgsqlTypes.NpgsqlDbType.Text, QuestionMetadataNormalizer.NormalizeChapter(item.Chapter) ?? (object)DBNull.Value);
                 command.Parameters.AddWithValue("@count", item.Count);
 
                 using var reader = command.ExecuteReader();
@@ -2122,7 +2122,7 @@ namespace CourseGuard.Backend.Data
                         LIMIT @count", connection, transaction);
                     randomCommand.Parameters.AddWithValue("@course_id", courseId);
                     randomCommand.Parameters.AddWithValue("@difficulty", QuestionMetadataNormalizer.NormalizeDifficulty(item.Difficulty));
-                    randomCommand.Parameters.AddWithValue("@chapter", QuestionMetadataNormalizer.NormalizeChapter(item.Chapter) ?? (object)DBNull.Value);
+                    randomCommand.Parameters.AddWithValue("@chapter", NpgsqlTypes.NpgsqlDbType.Text, QuestionMetadataNormalizer.NormalizeChapter(item.Chapter) ?? (object)DBNull.Value);
                     randomCommand.Parameters.AddWithValue("@count", item.Count);
 
                     await using var reader = await randomCommand.ExecuteReaderAsync(cancellationToken);
@@ -3875,7 +3875,7 @@ namespace CourseGuard.Backend.Data
                 MimeType = reader.GetString(10),
                 PollId = reader.IsDBNull(11) ? null : reader.GetInt32(11),
                 SenderAvatar = reader.IsDBNull(12) ? string.Empty : reader.GetString(12),
-                SentAt = reader.GetDateTime(13)
+                SentAt = DateTime.SpecifyKind(reader.GetDateTime(13), DateTimeKind.Utc)
             };
 
             byte[]? storedFileContent = reader.FieldCount > 14 && !reader.IsDBNull(14)

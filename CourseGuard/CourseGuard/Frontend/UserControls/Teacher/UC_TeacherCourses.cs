@@ -171,13 +171,18 @@ namespace CourseGuard.Frontend.UserControls.Teacher
             panel.Controls.Add(_detailRejectionReason, 1, 2);
             panel.Controls.Add(_detailDescription, 0, 3);
             panel.SetColumnSpan(_detailDescription, 2);
-            return panel;
+            panel.Dock = DockStyle.Top;
+            panel.Height = 178;
+            var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
+            scroll.Controls.Add(panel);
+            return scroll;
         }
 
         private void ConfigureGridInteractions()
         {
             Grid.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
             Grid.MultiSelect = false;
+            Grid.ScrollBars = ScrollBars.Both;
             Grid.ReadOnly = true;
             Grid.CellClick += (_, e) =>
             {

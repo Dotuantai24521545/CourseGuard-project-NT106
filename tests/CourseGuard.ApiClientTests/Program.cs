@@ -19,10 +19,11 @@ Environment.SetEnvironmentVariable("COURSEGUARD_API_URL", $"http://127.0.0.1:{po
 // A client must not require usable database or SMTP credentials.
 Environment.SetEnvironmentVariable("COURSEGUARD_DB_CONNECTION", "");
 Environment.SetEnvironmentVariable("SMTP_PASS", "");
+const int expectedRequests = 16;
 var requests = new List<string>();
 var worker = Task.Run(async () =>
 {
-    for (int i = 0; i < 15; i++)
+    for (int i = 0; i < expectedRequests; i++)
     {
         var ctx = await listener.GetContextAsync();
         using var reader = new StreamReader(ctx.Request.InputStream);
@@ -33,7 +34,12 @@ var worker = Task.Run(async () =>
         switch (ctx.Request.Url.AbsolutePath)
         {
             case "/api/auth/login":
-                if (body.Contains("smtp-fail", StringComparison.Ordinal))
+                if (body.Contains("wrong-password", StringComparison.Ordinal))
+                {
+                    ctx.Response.StatusCode = 401;
+                    output = "{}";
+                }
+                else if (body.Contains("smtp-fail", StringComparison.Ordinal))
                 {
                     ctx.Response.StatusCode = 503;
                     output = "{\"detail\":\"Dịch vụ gửi OTP chưa sẵn sàng. Vui lòng thử lại.\"}";
@@ -89,6 +95,11 @@ var db = new CourseGuardDbContext("");
 try { db.CreateConnection(); throw new Exception("Client allowed direct DB access"); }
 catch (InvalidOperationException e) when (e.Message.Contains("API")) { Console.WriteLine("PASS direct database access blocked in API mode"); }
 var auth = new AuthController(db);
+var rejected = await auth.LoginAsync("test", "wrong-password", "test-device");
+if (rejected.Succeeded || rejected.IsMfaRequired || rejected.User is not null)
+    throw new Exception("Invalid credentials started a login");
+Console.WriteLine("PASS wrong password is returned as a rejected login");
+
 var login = await auth.LoginAsync("test", "test-password", "test-device");
 if (!login.IsMfaRequired || login.Succeeded) throw new Exception("Login bypassed OTP");
 Console.WriteLine("PASS login requires server OTP challenge");
@@ -132,5 +143,5 @@ if (auth.ChangePassword(42, "wrong-old", "New-Test123!") || auth.LastErrorMessag
 Console.WriteLine("PASS rejected password change reports the server validation message");
 await ServerApiClient.LogoutAsync();
 await worker.WaitAsync(TimeSpan.FromSeconds(10));
-if (ServerApiClient.CurrentUser != null || requests.Count != 15) throw new Exception("Session not cleared");
+if (ServerApiClient.CurrentUser != null || requests.Count != expectedRequests) throw new Exception("Session not cleared");
 Console.WriteLine("PASS logout calls server and clears local identity");

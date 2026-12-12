@@ -97,6 +97,7 @@ namespace CourseGuard.Frontend.UserControls.Student
             content.RowStyles.Add(new RowStyle(SizeType.Percent, 68f));
             content.RowStyles.Add(new RowStyle(SizeType.Percent, 32f));
 
+            dgvMyCourses.ScrollBars = ScrollBars.Both;
             _myCoursesBody = StudentTabChrome.CreateTableBody(dgvMyCourses, out _emptyStateLabel);
             var tableCard = StudentTabChrome.CreateDataCard("Danh sách khóa học", _myCoursesBody);
             tableCard.Margin = new Padding(0, 0, 0, 12);

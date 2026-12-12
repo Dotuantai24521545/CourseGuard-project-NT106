@@ -6,18 +6,9 @@ namespace CourseGuard.Backend.Services
     {
         public static decimal CalculateScore(IEnumerable<TeacherExamQuestionModel> questions, IReadOnlyDictionary<int, string> selectedOptions)
         {
-            decimal total = 0m;
-            foreach (TeacherExamQuestionModel question in questions)
-            {
-                if (!selectedOptions.TryGetValue(question.Id, out string? selected))
-                    continue;
-
-                if (StudentExamScoringService.IsCorrect(
-                        new StudentExamScoringQuestion(question.Id, question.CorrectOption, question.Points), selected))
-                    total += question.Points;
-            }
-
-            return Math.Round(total, 2, MidpointRounding.AwayFromZero);
+            return (decimal)StudentExamScoringService.Calculate(
+                questions.Select(question => new StudentExamScoringQuestion(question.Id, question.CorrectOption, question.Points)),
+                selectedOptions).Score;
         }
 
     }

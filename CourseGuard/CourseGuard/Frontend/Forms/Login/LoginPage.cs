@@ -9,6 +9,7 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.IO;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using CourseGuard.Backend.Controllers;
@@ -63,6 +64,11 @@ namespace CourseGuard.Frontend.Forms.Login
         private Panel? _regFullNameShell;
         private Panel? _regEmailShell;
         private Panel? _regPassShell;
+        private readonly TextBox _registerPasswordConfirmation = new();
+        private readonly Panel _registerConfirmationShell = new TransparentPanel();
+        private readonly Label _registerConfirmationIcon = new();
+        private static readonly string RememberedUsernamePath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CourseGuard", "username.txt");
         private Label? _regUserIcon;
         private Label? _regFullNameIcon;
         private Label? _regEmailIcon;
@@ -212,7 +218,17 @@ namespace CourseGuard.Frontend.Forms.Login
             btnLogin.ForeColor = Color.Black;
 
             // Links/Other
-            chkRemember.Text = "Ghi nhớ đăng nhập";
+            chkRemember.Text = "Ghi nhớ tên đăng nhập";
+            try
+            {
+                if (File.Exists(RememberedUsernamePath))
+                {
+                    txtUsername.Text = File.ReadAllText(RememberedUsernamePath);
+                    chkRemember.Checked = !string.IsNullOrWhiteSpace(txtUsername.Text);
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
             chkRemember.Font = FuturisticLoginKit.CreateUiFont(9.5f, FontStyle.Regular);
             chkRemember.ForeColor = Color.White; // Clean white matching mockup
             chkRemember.BackColor = Color.Transparent;
@@ -406,7 +422,7 @@ namespace CourseGuard.Frontend.Forms.Login
 
             var size = new Size(newWidth, newHeight);
             LoginPanel.Size = size;
-            RegisterPanel.Size = size;
+            RegisterPanel.Size = new Size(newWidth, Math.Max(440, newHeight));
             ForgotPassPanel.Size = size;
 
             // Recenter panels in card host
@@ -515,7 +531,9 @@ namespace CourseGuard.Frontend.Forms.Login
                 _regPassShell.Height = 42;
                 txtRegPassword.Width = _regPassShell.Width - 76;
 
-                btnRegisterSubmit.Location = new Point(regPadding, 304);
+                _registerConfirmationShell.SetBounds(regPadding, 292, regFullWidth, 42);
+                _registerPasswordConfirmation.Width = regFullWidth - 76;
+                btnRegisterSubmit.Location = new Point(regPadding, 346);
                 btnRegisterSubmit.Width = regFullWidth;
                 btnRegisterSubmit.Height = 46;
 
@@ -669,6 +687,13 @@ namespace CourseGuard.Frontend.Forms.Login
             _regPassShell.Controls.Clear();
             _regPassShell.Controls.Add(_regPassIcon);
             _regPassShell.Controls.Add(txtRegPassword);
+            BuildInputShell(_registerConfirmationShell, _registerConfirmationIcon, _registerPasswordConfirmation, "\uE72E");
+            _registerPasswordConfirmation.UseSystemPasswordChar = true;
+            _registerPasswordConfirmation.PlaceholderText = "Nhập lại mật khẩu";
+            _registerPasswordConfirmation.Location = new Point(54, 14);
+            _registerConfirmationShell.Controls.Add(_registerConfirmationIcon);
+            _registerConfirmationShell.Controls.Add(_registerPasswordConfirmation);
+            RegisterPanel.Controls.Add(_registerConfirmationShell);
 
             txtRegUsername.Location = new Point(54, 14);
             txtRegFullName.Location = new Point(54, 14);
@@ -771,11 +796,17 @@ namespace CourseGuard.Frontend.Forms.Login
             string user = txtRegUsername.Text.Trim();
             string name = txtRegFullName.Text.Trim();
             string email = txtRegEmail.Text.Trim();
-            string pass = txtRegPassword.Text.Trim();
+            string pass = txtRegPassword.Text;
 
             if (string.IsNullOrEmpty(user) || string.IsNullOrEmpty(name) || string.IsNullOrEmpty(email) || string.IsNullOrEmpty(pass))
             {
                 CourseGuard.Frontend.Theme.MetaTheme.ShowModernDialog("Vui lòng nhập đầy đủ thông tin đăng ký!");
+                return;
+            }
+
+            if (!string.Equals(pass, _registerPasswordConfirmation.Text, StringComparison.Ordinal))
+            {
+                MetaTheme.ShowModernDialog("Hai ô mật khẩu không khớp.");
                 return;
             }
 
@@ -817,6 +848,7 @@ namespace CourseGuard.Frontend.Forms.Login
             txtRegFullName.Clear();
             txtRegEmail.Clear();
             txtRegPassword.Clear();
+            _registerPasswordConfirmation.Clear();
         }
 
         private async void btnForgotSubmit_Click(object? sender, EventArgs e)
@@ -856,7 +888,7 @@ namespace CourseGuard.Frontend.Forms.Login
         private async void btnLogin_Click(object sender, EventArgs e)
         {
             string username = txtUsername.Text.Trim();
-            string password = txtPassword.Text.Trim();
+            string password = txtPassword.Text;
 
             if (string.IsNullOrEmpty(username) || string.IsNullOrEmpty(password))
             {
@@ -977,6 +1009,8 @@ namespace CourseGuard.Frontend.Forms.Login
                     return;
                 }
 
+                SaveRememberedUsername(username);
+
                 // Login Success
                 finalUser.Role = normalizedRole;
                 CurrentUser = finalUser;
@@ -992,13 +1026,32 @@ namespace CourseGuard.Frontend.Forms.Login
             }
             catch (Exception ex)
             {
-                CourseGuard.Frontend.Theme.MetaTheme.ShowModernDialog("Lỗi kết nối bộ máy chủ Database!\n\nChi tiết kỹ thuật:\n" + ex.ToString(), "Lỗi Hệ Thống", MessageBoxButtons.OK, MessageBoxIcon.Stop);
+                Trace.WriteLine(ex);
+                MetaTheme.ShowModernDialog("Không thể hoàn tất đăng nhập. Kiểm tra kết nối mạng hoặc thử lại sau.", "Lỗi hệ thống", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             finally
             {
                 SetLoginUiBusy(false);
             }
         }
+        private void SaveRememberedUsername(string username)
+        {
+            try
+            {
+                if (chkRemember.Checked)
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(RememberedUsernamePath)!);
+                    File.WriteAllText(RememberedUsernamePath, username);
+                }
+                else
+                {
+                    File.Delete(RememberedUsernamePath);
+                }
+            }
+            catch (IOException ex) { Trace.WriteLine(ex); }
+            catch (UnauthorizedAccessException ex) { Trace.WriteLine(ex); }
+        }
+
         private Task<string> GetLocalIPAddressAsync()
         {
             return Task.Run(() =>

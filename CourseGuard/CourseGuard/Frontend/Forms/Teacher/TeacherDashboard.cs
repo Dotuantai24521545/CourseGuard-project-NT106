@@ -120,7 +120,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
                 NotificationCount = ActivityDisplayHelper.SafeMetricCount(() => _dbContext.CountUnreadNotifications(_teacherId)),
                 NotificationPreviewItems = BuildNotificationPreviewItems()
             };
-            _topbar.ThemeToggled += (_, _) => ReloadCurrentPage();
+            _topbar.ThemeToggled += (_, _) => _sidebar.Invalidate(true);
             _topbar.LogoutRequested += (_, _) => LogoutCurrentUser();
             _topbar.NavigationRequested += Topbar_NavigationRequested;
             _topbar.QuickSearchRequested += Topbar_QuickSearchRequested;
@@ -937,6 +937,15 @@ namespace CourseGuard.Frontend.Forms.Teacher
                     yield return descendant;
                 }
             }
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData != Keys.F5) return base.ProcessCmdKey(ref msg, keyData);
+
+            RefreshCourseSelectorItems(_selectedCourseId);
+            ReloadCurrentPage();
+            return true;
         }
 
         private void ReloadCurrentPage()

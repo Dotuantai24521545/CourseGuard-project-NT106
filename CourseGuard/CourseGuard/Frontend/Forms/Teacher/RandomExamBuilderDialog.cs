@@ -94,7 +94,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
         private void WireEvents()
         {
             _close.Click += (_, _) => Close();
-            _preview.Click += (_, _) => PreviewQuestions();
+            _preview.Click += async (_, _) => await PreviewQuestionsAsync();
             _add.Click += async (_, _) => await AddQuestionsAsync();
         }
 
@@ -121,7 +121,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
             }.Where(c => c.Count > 0).ToList();
         }
 
-        private void PreviewQuestions()
+        private async Task PreviewQuestionsAsync()
         {
             IReadOnlyList<RandomQuestionCriteria> criteria = BuildCriteria();
             if (criteria.Count == 0)
@@ -130,7 +130,19 @@ namespace CourseGuard.Frontend.Forms.Teacher
                 return;
             }
 
-            LoadPreview(criteria);
+            _preview.Enabled = _add.Enabled = false;
+            try
+            {
+                await LoadPreviewAsync(criteria);
+            }
+            catch (Exception)
+            {
+                if (!IsDisposed) MetaTheme.ShowModernDialog("Không tải được câu hỏi ngẫu nhiên. Vui lòng thử lại.");
+            }
+            finally
+            {
+                if (!IsDisposed) _preview.Enabled = _add.Enabled = true;
+            }
         }
 
         private void BindPreview()
@@ -140,9 +152,11 @@ namespace CourseGuard.Frontend.Forms.Teacher
                 _previewGrid.Rows.Add(question.Id, question.Difficulty, question.Chapter ?? string.Empty, question.QuestionText);
         }
 
-        private void LoadPreview(IReadOnlyList<RandomQuestionCriteria> criteria)
+        private async Task LoadPreviewAsync(IReadOnlyList<RandomQuestionCriteria> criteria)
         {
-            _previewQuestions = _controller.GetRandomQuestionsByCriteria(_teacherId, _courseId, criteria);
+            var questions = await Task.Run(() => _controller.GetRandomQuestionsByCriteria(_teacherId, _courseId, criteria));
+            if (IsDisposed) return;
+            _previewQuestions = questions;
             _previewCriteriaSignature = CriteriaSignature(criteria);
             _previewLoaded = true;
             BindPreview();
@@ -157,19 +171,18 @@ namespace CourseGuard.Frontend.Forms.Teacher
                 return;
             }
 
-            string criteriaSignature = CriteriaSignature(criteria);
-            if (!_previewLoaded || !string.Equals(_previewCriteriaSignature, criteriaSignature, StringComparison.Ordinal))
-                LoadPreview(criteria);
-
-            if (_previewQuestions.Count == 0)
-            {
-                MetaTheme.ShowModernDialog("Khong tim thay cau hoi phu hop.", "Thong bao", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
-
-            _add.Enabled = false;
+            _preview.Enabled = _add.Enabled = false;
             try
             {
+                if (!_previewLoaded || !string.Equals(_previewCriteriaSignature, CriteriaSignature(criteria), StringComparison.Ordinal))
+                    await LoadPreviewAsync(criteria);
+                if (IsDisposed) return;
+                if (_previewQuestions.Count == 0)
+                {
+                    MetaTheme.ShowModernDialog("Không tìm thấy câu hỏi phù hợp.", "Thông báo", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+
                 List<int> previewQuestionIds = _previewQuestions.Select(q => q.Id).Where(id => id > 0).Distinct().ToList();
                 int addedCount = await _controller.AddQuestionsFromBankAsync(_teacherId, _examId, _courseId, previewQuestionIds);
                 if (addedCount <= 0)
@@ -189,8 +202,12 @@ namespace CourseGuard.Frontend.Forms.Teacher
             }
             catch (Exception ex)
             {
-                MetaTheme.ShowModernDialog("Khong the them cau hoi ngau nhien: " + ex.Message, "Loi", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                _add.Enabled = true;
+                if (!IsDisposed)
+                    MetaTheme.ShowModernDialog("Không thể thêm câu hỏi ngẫu nhiên. " + ex.Message, "Lỗi", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                if (!IsDisposed) _preview.Enabled = _add.Enabled = true;
             }
         }
 

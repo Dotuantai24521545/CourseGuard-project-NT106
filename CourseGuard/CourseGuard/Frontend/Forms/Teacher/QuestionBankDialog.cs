@@ -63,6 +63,8 @@ namespace CourseGuard.Frontend.Forms.Teacher
             _grid.Dock = DockStyle.Fill;
             _grid.AllowUserToAddRows = false;
             _grid.ReadOnly = false;
+            _grid.SelectionMode = DataGridViewSelectionMode.CellSelect;
+            _grid.EditMode = DataGridViewEditMode.EditOnEnter;
             root.Controls.Add(_grid, 0, 1);
 
             ContentPanel.Controls.Add(root);
@@ -72,6 +74,11 @@ namespace CourseGuard.Frontend.Forms.Teacher
 
         private void WireEvents()
         {
+            _grid.CurrentCellDirtyStateChanged += (_, _) =>
+            {
+                if (_grid.IsCurrentCellDirty && _grid.CurrentCell is DataGridViewCheckBoxCell)
+                    _grid.CommitEdit(DataGridViewDataErrorContexts.Commit);
+            };
             _close.Click += (_, _) => Close();
             _add.Click += async (_, _) => await AddSelectedQuestionsAsync();
             _difficulty.SelectedIndexChanged += (_, _) => ApplyFilter();

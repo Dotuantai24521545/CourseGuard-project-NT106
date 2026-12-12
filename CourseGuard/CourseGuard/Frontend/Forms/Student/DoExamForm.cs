@@ -58,6 +58,7 @@ namespace CourseGuard.Frontend.Forms.Student
             WireEvents();
             RoundedButtonHelper.Apply(10, btnSubmit, btnPrev, btnNext);
 
+            this.FormBorderStyle = FormBorderStyle.None;
             this.WindowState = FormWindowState.Maximized;
             this.TopMost = true;
             this.MinimizeBox = false;

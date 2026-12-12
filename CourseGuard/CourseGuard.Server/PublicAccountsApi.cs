@@ -12,8 +12,10 @@ internal static class PublicAccountsApi
         {
             if (string.IsNullOrWhiteSpace(request.Username) || request.Username.Length > 100
                 || request.FullName.Length > 200 || request.Email.Length > 254
-                || !MailAddress.TryCreate(request.Email, out _) || !AdminUsersApi.StrongPassword(request.Password))
-                return Results.Ok(new AccountResult(false, "Thông tin đăng ký không hợp lệ hoặc mật khẩu chưa đủ mạnh."));
+                || !MailAddress.TryCreate(request.Email, out _))
+                return Results.Ok(new AccountResult(false, "Thông tin đăng ký không hợp lệ. Hãy kiểm tra tên đăng nhập, họ tên và email."));
+            if (AdminUsersApi.PasswordError(request.Password) is string passwordError)
+                return Results.Ok(new AccountResult(false, passwordError));
             try
             {
                 // Role and approval status are assigned exclusively on the server.

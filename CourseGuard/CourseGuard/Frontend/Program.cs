@@ -3,6 +3,7 @@ using CourseGuard.Backend.Config;
 using System.Windows.Forms;
 using CourseGuard.Backend.Data;
 using CourseGuard.Frontend.Forms.Admin;
+using CourseGuard.Frontend.Helpers;
 
 namespace CourseGuard
 {
@@ -19,6 +20,9 @@ namespace CourseGuard
 
             try
             {
+                if (WindowsAppUpdate.TryUpdateAtStartup(AppEnvironment.GetOptional("COURSEGUARD_API_URL")))
+                    return;
+
                 // Ensure default seed accounts exist (e.g. student/admin123)
                 if (!CourseGuard.Backend.Services.ServerApiClient.Enabled)
                     new CourseGuardDbContext("").EnsureSeedAccounts();

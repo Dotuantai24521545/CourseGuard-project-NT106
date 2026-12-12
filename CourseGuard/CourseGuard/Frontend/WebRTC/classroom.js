@@ -445,14 +445,9 @@
             },
             video: false
         });
-        const videoTrack = await requestTrack("video", {
-            audio: false,
-            video: {
-                width: { ideal: 1280 },
-                height: { ideal: 720 },
-                frameRate: { ideal: 24, max: 30 }
-            }
-        });
+        const wantCamera = state.config.cameraEnabled !== false;
+        const videoTrack = wantCamera ? await requestCameraTrack() : null;
+
 
         if (audioTrack) stream.addTrack(audioTrack);
         if (videoTrack) stream.addTrack(videoTrack);
@@ -463,7 +458,6 @@
         // Start with what the user picked before joining (both on when nothing was picked). A
         // device that is missing stays off whatever was picked.
         const wantMic = state.config.micEnabled !== false;
-        const wantCamera = state.config.cameraEnabled !== false;
         if (audioTrack) audioTrack.enabled = wantMic;
         if (videoTrack) videoTrack.enabled = wantCamera;
 
@@ -480,6 +474,17 @@
             hasCamera: !!videoTrack
         });
         renderLayout();
+    }
+
+    function requestCameraTrack() {
+        return requestTrack("video", {
+            audio: false,
+            video: {
+                width: { ideal: 1280 },
+                height: { ideal: 720 },
+                frameRate: { ideal: 24, max: 30 }
+            }
+        });
     }
 
     async function requestTrack(kind, constraints) {
@@ -546,19 +551,15 @@
 
         const tracks = state.localStream?.getTracks() || [];
         for (const track of tracks) {
-            peer.addTrack(track, state.localStream);
+            const sender = peer.addTrack(track, state.localStream);
+            if (track.kind === "video") peer._courseGuardCameraSender = sender;
         }
 
-        // The teacher writes every offer, and an offer only carries the media kinds it has a
-        // transceiver for. Without this a teacher with no microphone (or camera) would send an offer
-        // with no audio (or video) section, and the student's microphone (or camera) could never
-        // be sent back. Receive-only transceivers keep both sections in the offer.
-        if (isTeacher()) {
-            for (const kind of ["audio", "video"]) {
-                if (!tracks.some((track) => track.kind === kind)) {
-                    peer.addTransceiver(kind, { direction: "recvonly" });
-                }
-            }
+        if (shouldInitiateOffer(key)) {
+            if (!tracks.some(track => track.kind === "audio"))
+                peer.addTransceiver("audio", { direction: "recvonly" });
+            if (!peer._courseGuardCameraSender)
+                peer._courseGuardCameraSender = peer.addTransceiver("video", { direction: "sendrecv", streams: [state.localStream] }).sender;
         }
 
         if (isTeacher() && state.screenSharing && state.screenTrack && state.screenStream) {
@@ -572,9 +573,7 @@
         };
 
         peer.onnegotiationneeded = async () => {
-            if (!isTeacher()) {
-                return;
-            }
+            if (!shouldInitiateOffer(key)) return;
 
             try {
                 await makeOffer(key);
@@ -734,17 +733,23 @@
         }
     }
 
-    function shouldSendTeacherOffer(participantId) {
-        if (!isTeacher()) {
-            return false;
-        }
+    function shouldInitiateOffer(peerId) {
+        if (isTeacher()) return true;
+        const participant = state.participants.get(makePeerKey(peerId));
+        return participant?.role === STUDENT_ROLE
+            && String(state.config.userId) < String(peerId);
+    }
+
+    function shouldSendOffer(participantId) {
+        if (!shouldInitiateOffer(participantId)) return false;
 
         const peer = state.peers.get(makePeerKey(participantId));
         if (!peer) {
             return true;
         }
 
-        return peer.connectionState !== "connected"
+        return peer.signalingState === "stable"
+            && peer.connectionState !== "connected"
             && peer.connectionState !== "completed";
     }
 
@@ -835,7 +840,7 @@
             if (type === "offer") {
                 upsertRemoteParticipant(row);
                 const peer = createPeerConnection(senderId);
-                const isPolite = isStudent();
+                const isPolite = !shouldInitiateOffer(senderId);
                 const offerCollision = state.makingOffers.has(makePeerKey(senderId)) || peer.signalingState !== "stable";
 
                 if (offerCollision && !isPolite) {
@@ -848,6 +853,14 @@
                 }
 
                 await peer.setRemoteDescription(new RTCSessionDescription(row.payload));
+                if (!peer._courseGuardCameraSender) {
+                    const camera = peer.getTransceivers?.().find(item => item.receiver.track.kind === "video");
+                    if (camera) {
+                        camera.direction = "sendrecv";
+                        peer._courseGuardCameraSender = camera.sender;
+                        camera.sender.setStreams(state.localStream);
+                    }
+                }
                 await flushPendingIceCandidates(senderId);
                 const answer = await peer.createAnswer();
                 await peer.setLocalDescription(answer);
@@ -901,9 +914,7 @@
         });
         renderLayout();
 
-        const shouldOffer = isTeacher() && participant.role === STUDENT_ROLE;
-
-        if (shouldOffer && shouldSendTeacherOffer(participant.id)) {
+        if (shouldSendOffer(participant.id)) {
             await makeOffer(participant.id);
         }
 
@@ -937,10 +948,31 @@
     }
 
     async function setCameraEnabled(enabled) {
-        state.cameraEnabled = !!enabled;
-        for (const track of state.localStream?.getVideoTracks() || []) {
-            track.enabled = state.cameraEnabled;
+        const stream = state.localStream;
+        if (!stream) return;
+
+        const request = (state.cameraRequest || 0) + 1;
+        state.cameraRequest = request;
+        let track = state.localCameraTrack;
+        if (enabled && !track) {
+            track = await requestCameraTrack();
+            if (state.localStream !== stream || state.cameraRequest !== request) {
+                track?.stop();
+                return;
+            }
+            if (track) stream.addTrack(track);
+        } else if (!enabled && track) {
+            stream.removeTrack(track);
+            track.stop();
+            track = null;
         }
+
+        state.localCameraTrack = track;
+        state.cameraEnabled = !!track;
+        await Promise.allSettled([...state.peers.values()]
+            .filter(peer => peer._courseGuardCameraSender)
+            .map(peer => peer._courseGuardCameraSender.replaceTrack(track)));
+        if (state.localStream !== stream || state.cameraRequest !== request) return;
         post("camera-state", { enabled: state.cameraEnabled });
         renderLayout();
         await state.signaling?.send("media-state", { m: state.micEnabled ? 1 : 0, c: state.cameraEnabled ? 1 : 0 });

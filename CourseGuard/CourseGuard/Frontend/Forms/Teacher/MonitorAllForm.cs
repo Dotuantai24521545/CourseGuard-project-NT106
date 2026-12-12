@@ -90,6 +90,8 @@ namespace CourseGuard.Frontend.Forms.Teacher
                 _apiReceiver.FrameReceived -= Service_FrameReceived;
                 _apiReceiver.Dispose();
                 _apiReceiver = null;
+                DisposeCardImages();
+                return;
             }
 
             try
@@ -119,11 +121,13 @@ namespace CourseGuard.Frontend.Forms.Teacher
             }
 
             TcpScreenMonitorService.Instance.FrameReceived -= Service_FrameReceived;
+            DisposeCardImages();
+        }
+
+        private void DisposeCardImages()
+        {
             foreach (var card in _studentCards.Values)
-            {
                 card.DisposeImage();
-            }
-            TcpScreenMonitorService.Instance.Dispose();
         }
 
         protected override void Dispose(bool disposing)

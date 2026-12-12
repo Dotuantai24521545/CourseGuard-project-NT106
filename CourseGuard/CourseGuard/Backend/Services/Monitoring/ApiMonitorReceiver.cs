@@ -3,7 +3,6 @@ namespace CourseGuard.Backend.Services.Monitoring;
 public sealed class ApiMonitorReceiver : IDisposable
 {
     private readonly CancellationTokenSource lifetime=new();
-    private ClientWebSocket? socket;
     public event EventHandler<ScreenFrameReceivedEventArgs>? FrameReceived;
     public async Task RunAsync()
     {
@@ -11,11 +10,12 @@ public sealed class ApiMonitorReceiver : IDisposable
         {
             try
             {
-                using var ws=new ClientWebSocket();socket=ws;
+                using var ws = new ClientWebSocket();
                 await ServerApiClient.ConnectMonitorAsync(ws,0,0,lifetime.Token);
                 await ReceiveMessagesAsync(ws,lifetime.Token);
             }
-            catch(OperationCanceledException){break;}
+            catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { break; }
+            catch (ObjectDisposedException) when (lifetime.IsCancellationRequested) { break; }
             catch(Exception ex) when(ex is WebSocketException or HttpRequestException or InvalidDataException){}
             if(!lifetime.IsCancellationRequested)try{await Task.Delay(2000,lifetime.Token);}catch(OperationCanceledException){break;}
         }
@@ -52,5 +52,9 @@ public sealed class ApiMonitorReceiver : IDisposable
         }
     }
 
-    public void Dispose(){lifetime.Cancel();socket?.Abort();}
+    public void Dispose()
+    {
+        lifetime.Cancel();
+        // ReceiveAsync observes cancellation. The receive loop owns the socket lifetime.
+    }
 }
