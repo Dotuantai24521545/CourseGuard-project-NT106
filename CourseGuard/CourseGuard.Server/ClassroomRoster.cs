@@ -19,8 +19,9 @@ internal sealed class ClassroomRoster<TPeer> where TPeer : class
     private readonly object sync = new();
     private readonly Dictionary<Guid, Entry> entries = new();
     private readonly Dictionary<int, long> closeVersions = new();
+    private long nextEpoch;
 
-    public sealed record AddResult(bool Accepted, IReadOnlyList<TPeer> Replaced, ClassroomAddFailure Failure = ClassroomAddFailure.None);
+    public sealed record AddResult(bool Accepted, IReadOnlyList<TPeer> Replaced, ClassroomAddFailure Failure = ClassroomAddFailure.None, long Epoch = 0);
 
     /// <summary>Captures the session's close version before checking DB access so a concurrent
     /// <see cref="CloseSession"/> is observed atomically when <see cref="Add"/> runs.</summary>
@@ -48,8 +49,9 @@ internal sealed class ClassroomRoster<TPeer> where TPeer : class
             int others = entries.Values.Count(e => e.Session == session) - replaced.Count;
             if (others >= maxConnectionsPerSession) return new(false, Array.Empty<TPeer>(), ClassroomAddFailure.RoomFull);
             foreach (var entry in replaced) entries.Remove(entry.Key);
+            long epoch = ++nextEpoch;
             entries[key] = new(key, user, session, channel, peer);
-            return new(true, replaced.Select(e => e.Peer).ToList(), ClassroomAddFailure.None);
+            return new(true, replaced.Select(e => e.Peer).ToList(), ClassroomAddFailure.None, epoch);
         }
     }
 
@@ -83,21 +85,29 @@ internal sealed class ClassroomRoster<TPeer> where TPeer : class
         }
     }
 
-    /// <summary>Recipients of a signal: everyone else in the session, or only <paramref name="receiver"/>.</summary>
+    /// <summary>Recipients of a signal on the sender's channel: everyone else in the session, or only <paramref name="receiver"/>.</summary>
     public IReadOnlyList<TPeer> Targets(Guid sender, int session, int? receiver)
     {
         lock (sync)
+        {
+            string? channel = entries.TryGetValue(sender, out var source) ? source.Channel : null;
             return entries.Values
-                .Where(e => e.Key != sender && e.Session == session && (receiver is null || e.User == receiver))
+                .Where(e => e.Key != sender
+                    && e.Session == session
+                    && (channel is null || e.Channel == channel)
+                    && (receiver is null || e.User == receiver))
                 .Select(e => e.Peer).ToList();
+        }
     }
 
-    /// <summary>Connections in a session, leaving out users matched by <paramref name="exceptUser"/>.</summary>
-    public IReadOnlyList<TPeer> InSession(int session, Func<int, bool>? exceptUser = null)
+    /// <summary>Connections in a session, optionally filtered by channel and excluding users matched by <paramref name="exceptUser"/>.</summary>
+    public IReadOnlyList<TPeer> InSession(int session, Func<int, bool>? exceptUser = null, string? channel = null)
     {
         lock (sync)
             return entries.Values
-                .Where(e => e.Session == session && (exceptUser is null || !exceptUser(e.User)))
+                .Where(e => e.Session == session
+                    && (channel is null || e.Channel == channel)
+                    && (exceptUser is null || !exceptUser(e.User)))
                 .Select(e => e.Peer).ToList();
     }
 }

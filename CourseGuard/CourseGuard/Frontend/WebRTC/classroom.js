@@ -21,6 +21,7 @@
     const OFFER_RETRY_MS = 2500;
     const ICE_CONNECT_TIMEOUT_MS = 12000;
     const MAX_OFFER_RETRIES = 3;
+    const MAX_ICE_RESTARTS = 3;
     const MAX_REPLAY_CANDIDATES = 32;
     const TEACHER_ROLE = "teacher";
     const STUDENT_ROLE = "student";
@@ -48,6 +49,7 @@
         peers: new Map(),
         remoteAudio: new Map(),
         participants: new Map(),
+        remoteConnections: new Map(),
         makingOffers: new Set(),
         pendingIceCandidates: new Map(),
         signalChains: new Map(),
@@ -137,6 +139,8 @@
             role: String(config.role).toLowerCase(),
             displayName: config.displayName || config.role,
             stunUrls: parseStunUrls(config.stunUrls),
+            forceRelay: config.forceRelay === true,
+            iceFallbackWarning: config.iceFallbackWarning || null,
             iceServers: parseIceServers(config)
         };
     }
@@ -473,6 +477,15 @@
             await state.signaling.start();
 
             state.started = true;
+            const hasTurn = (state.config.iceServers || []).some((server) => {
+                const urls = Array.isArray(server.urls) ? server.urls : [server.urls];
+                return urls.some((u) => /^turns?:/i.test(String(u || "")));
+            });
+            if (state.config.iceFallbackWarning) {
+                post("log", { message: state.config.iceFallbackWarning });
+            } else if (!hasTurn) {
+                post("log", { message: "Cảnh báo: Chưa cấu hình TURN server (chỉ dùng STUN). Hai máy khác mạng/NAT chặt có thể không gọi được." });
+            }
             announcePresence();
             postState("started");
             post("started", { userId: state.config.userId, role: state.config.role });
@@ -603,6 +616,7 @@
         if (existing) return existing;
 
         const peer = new RTCPeerConnection({
+            iceTransportPolicy: state.config.forceRelay ? "relay" : "all",
             iceServers: state.config.iceServers
         });
 
@@ -685,9 +699,16 @@
             post("peer-state", { userId: key, state: status });
             if (status === "connected") {
                 window.clearTimeout(peer.connectTimer);
-                peer._courseGuardRestartedIce = false;
+                peer._courseGuardIceRestartCount = 0;
                 void limitCameraBitrate(peer, key);
+                void reportPeerStats(key, peer, status);
+                window.setTimeout(() => {
+                    if (state.peers.get(key) === peer && peer.connectionState === "connected") {
+                        void reportPeerStats(key, peer, "connected-followup");
+                    }
+                }, 5000);
             } else if (status === "failed" || status === "disconnected") {
+                if (status === "failed") void reportPeerStats(key, peer, status);
                 watchPeerConnection(key, peer, OFFER_RETRY_MS);
             }
             renderLayout();
@@ -696,13 +717,42 @@
         return peer;
     }
 
+    async function reportPeerStats(key, peer, status) {
+        if (typeof peer.getStats !== "function") return;
+        try {
+            const stats = await peer.getStats();
+            const rows = [...stats.values()];
+            const transport = rows.find((row) => row.type === "transport" && row.selectedCandidatePairId);
+            const pair = transport && stats.get(transport.selectedCandidatePairId);
+            const local = pair && stats.get(pair.localCandidateId);
+            const remote = pair && stats.get(pair.remoteCandidateId);
+            const inbound = rows.filter((row) => row.type === "inbound-rtp");
+            const audioBytes = inbound.filter((row) => row.kind === "audio").reduce((sum, row) => sum + (row.bytesReceived || 0), 0);
+            const video = inbound.filter((row) => row.kind === "video");
+            const videoBytes = video.reduce((sum, row) => sum + (row.bytesReceived || 0), 0);
+            const decodedFrames = video.reduce((sum, row) => sum + (row.framesDecoded || 0), 0);
+            const rttMs = typeof pair?.currentRoundTripTime === "number" ? Math.round(pair.currentRoundTripTime * 1000) : -1;
+            post("log", {
+                message: `WebRTC peer=${key} state=${status} route=${local?.candidateType || "none"}/${remote?.candidateType || "none"} rttMs=${rttMs} audioBytes=${audioBytes} videoBytes=${videoBytes} decodedFrames=${decodedFrames}`
+            });
+        } catch {
+            // The browser can reject getStats while a connection is closing.
+        }
+    }
+
     function watchPeerConnection(key, peer, timeout) {
-        if (!shouldInitiateOffer(key) || peer._courseGuardRestartedIce || peer.connectionState === "connected") return;
+        if (!shouldInitiateOffer(key) || peer.connectionState === "connected") return;
+        const attempts = peer._courseGuardIceRestartCount || 0;
+        if (attempts >= MAX_ICE_RESTARTS) return;
         window.clearTimeout(peer.connectTimer);
         peer.connectTimer = window.setTimeout(() => {
-            if (state.peers.get(key) !== peer || peer.connectionState === "connected"
-                || peer.signalingState !== "stable" || peer._courseGuardRestartedIce) return;
-            peer._courseGuardRestartedIce = true;
+            if (state.peers.get(key) !== peer || peer.connectionState === "connected") return;
+            if ((peer._courseGuardIceRestartCount || 0) >= MAX_ICE_RESTARTS) return;
+            if (peer.signalingState !== "stable") {
+                watchPeerConnection(key, peer, OFFER_RETRY_MS);
+                return;
+            }
+            peer._courseGuardIceRestartCount = (peer._courseGuardIceRestartCount || 0) + 1;
             peer.restartIce();
             void makeOffer(key).catch(error => post("log", { message: `ICE restart failed for ${key}: ${error.message}` }));
         }, timeout);
@@ -915,6 +965,18 @@
             const type = row.signal_type;
             const senderId = String(row.sender_id);
             if (!state.config || senderId === state.config.userId) return;
+
+            const epoch = row.connection_epoch;
+            if (Number.isSafeInteger(epoch) && epoch > 0) {
+                const previous = state.remoteConnections.get(senderId);
+                if (previous && (epoch < previous.epoch || (epoch === previous.epoch && previous.left))) return;
+                if (previous && epoch > previous.epoch && type !== "participant-leave") {
+                    closePeer(senderId, false);
+                    const participant = state.participants.get(senderId);
+                    if (participant) participant.hasAnnouncedPresence = false;
+                }
+                state.remoteConnections.set(senderId, { epoch, left: type === "participant-leave" });
+            }
 
             if (type === "participant-join") {
                 await handleParticipantJoin(row);
@@ -1315,6 +1377,7 @@
             const participant = state.participants.get(key);
             if (participant) {
                 participant.stream = null;
+                participant.connectionState = null;
                 participant.cameraStream = null;
                 participant.screenStream = null;
             }
@@ -1352,6 +1415,7 @@
         state.screenTrack = null;
         state.screenStream = null;
         state.participants.clear();
+        state.remoteConnections.clear();
         state.peers.clear();
         state.announcedPeerIds.clear();
         for (const timer of state.presenceTimers) {

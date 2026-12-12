@@ -690,6 +690,115 @@ async function tilesShowRoleLabels() {
         `teacher=${label("1")}, self=${label("2")}, screen=${label("teacher-screen")}`);
 }
 
+async function newerConnectionEpochResetsPeerAndIgnoresStaleLeave() {
+    const page = await loadClassroom("teacher", ["audio", "video"]);
+    page.deliver({ ...fromStudent("participant-join", { n: "S", r: "student", c: 1, m: 1 }), connection_epoch: 1 });
+    await delay(120);
+    const firstPeer = page.peers[0];
+    const firstOffers = page.sent.filter((s) => s.type === "offer").length;
+
+    // Student reconnects with epoch 2 before the old socket's leave arrives.
+    page.deliver({ ...fromStudent("participant-join", { n: "S", r: "student", c: 1, m: 1 }), connection_epoch: 2 });
+    await delay(120);
+    const secondOffers = page.sent.filter((s) => s.type === "offer").length;
+
+    // Late leave from epoch 1 must be ignored so epoch 2 stays alive.
+    page.deliver({ ...fromStudent("participant-leave", { n: "S", reason: "disconnected" }), connection_epoch: 1 });
+    await delay(60);
+
+    const tileStillPresent = !!page.document.tile("2");
+    check(firstOffers >= 1 && secondOffers > firstOffers && page.peers.length === 2 && firstPeer !== page.peers[1] && tileStillPresent,
+        "classroom: newer connection_epoch resets the old peer and ignores stale epoch-1 leave",
+        `firstOffers=${firstOffers}, secondOffers=${secondOffers}, peers=${page.peers.length}, tileStillPresent=${tileStillPresent}`);
+}
+
+async function iceRestartRetriesMoreThanOnceOnRepeatedFailure() {
+    const page = await loadClassroom("teacher", ["audio", "video"]);
+    page.deliver(fromStudent("participant-join", { n: "S", r: "student", c: 1, m: 1 }));
+    await delay(120);
+    const peer = page.peers[0];
+    let restartCalls = 0;
+    peer.restartIce = () => { restartCalls++; };
+    page.deliver(fromStudent("answer", { type: "answer", sdp: "answer-1" }));
+    await delay(80);
+
+    // First failure triggers first ICE restart.
+    peer.connectionState = "failed";
+    peer.onconnectionstatechange?.();
+    await delay(100);
+    // Complete renegotiation with answer-2, then fail a second time (without reaching connected).
+    page.deliver(fromStudent("answer", { type: "answer", sdp: "answer-2" }));
+    await delay(80);
+    peer.connectionState = "failed";
+    peer.onconnectionstatechange?.();
+    await delay(100);
+
+    check(restartCalls >= 2,
+        "classroom: watchPeerConnection retries ICE restart more than once when connection keeps failing",
+        `restartCalls=${restartCalls}`);
+}
+
+async function relaySignalingDropsStaleHandshakeSignalsWhileOffline() {
+    const relayPath = path.join(__dirname, "../../CourseGuard/CourseGuard/Frontend/WebRTC/relay-signaling.js");
+    const relaySource = fs.readFileSync(relayPath, "utf8");
+    const createdSockets = [];
+    class FakeWebSocket {
+        constructor(url) {
+            this.url = url;
+            this.readyState = FakeWebSocket.CONNECTING;
+            this.sent = [];
+            createdSockets.push(this);
+        }
+        send(data) { this.sent.push(data); }
+        close() { this.readyState = FakeWebSocket.CLOSED; }
+    }
+    FakeWebSocket.CONNECTING = 0;
+    FakeWebSocket.OPEN = 1;
+    FakeWebSocket.CLOSED = 3;
+
+    const sandbox = {
+        window: { setTimeout, clearTimeout, setInterval, clearInterval },
+        WebSocket: FakeWebSocket,
+        Blob: class { },
+        ArrayBuffer,
+        TextDecoder,
+        Date,
+        Math,
+        console
+    };
+    sandbox.window.window = sandbox.window;
+    vm.runInNewContext(relaySource, sandbox);
+
+    const client = new sandbox.window.CourseGuardRelaySignaling({
+        apiMode: false,
+        relayWsUrl: "ws://localhost:8080/relay",
+        roomId: "r1",
+        sessionId: 1,
+        userId: 10,
+        role: "student",
+        displayName: "S"
+    });
+    const startPromise = client.start();
+    await Promise.resolve();
+    const sock1 = createdSockets[0];
+    sock1.readyState = FakeWebSocket.OPEN;
+    sock1.onopen();
+    await startPromise;
+
+    // Simulate temporary disconnect -> reconnectAttempts > 0, socket closed.
+    sock1.readyState = FakeWebSocket.CLOSED;
+    client.reconnectAttempts = 1;
+    await client.send("offer", { type: "offer", sdp: "stale" }, "2");
+    await client.send("ice-candidate", { candidate: "c1" }, "2");
+    await client.send("media-state", { m: 0, c: 0 });
+
+    const queuedTypes = client.pendingMessages.map((m) => JSON.parse(m).signal_type);
+    await client.stop();
+    check(!queuedTypes.includes("offer") && !queuedTypes.includes("ice-candidate") && queuedTypes.includes("media-state"),
+        "relay-signaling: drops stale handshake/ICE messages while offline but keeps state updates",
+        `queuedTypes=${JSON.stringify(queuedTypes)}`);
+}
+
 (async () => {
     await overlappingOffersAndCandidates();
     await teacherWithoutMicrophoneStillReceivesAudio();
@@ -712,6 +821,9 @@ async function tilesShowRoleLabels() {
     await screenShareTakesStageThenTeacherIsPinnedAgain();
     await teacherStartsWithGridAndCanPinStudent();
     await tilesShowRoleLabels();
+    await newerConnectionEpochResetsPeerAndIgnoresStaleLeave();
+    await iceRestartRetriesMoreThanOnceOnRepeatedFailure();
+    await relaySignalingDropsStaleHandshakeSignalsWhileOffline();
     console.log(failed ? `RESULT: ${failed} failed.` : "RESULT: all classroom page tests passed.");
     process.exit(failed ? 1 : 0);
 })();
