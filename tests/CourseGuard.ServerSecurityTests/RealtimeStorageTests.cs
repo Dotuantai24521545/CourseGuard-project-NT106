@@ -275,6 +275,13 @@ static class RealtimeStorageTests
             && allowedStudent.Servers.Any(s => s.Username == $"{start.AddSeconds(3600).ToUnixTimeSeconds()}:u15-s42")
             && buildCalls == 1,
             "ice auth: authorized participant receives session-bound time-limited TURN credentials");
+
+        var staticTurn = IceServerConfig.Build("stun:a:3478", "turn:t:80,turns:t:443?transport=tcp", null, 0, 15, 42, start, "relay-user", "relay-pass");
+        var staticEntries = staticTurn.Servers.Where(s => s.Urls.StartsWith("turn", StringComparison.OrdinalIgnoreCase)).ToList();
+        check(staticEntries.Count == 2 && staticEntries.All(t => t.Username == "relay-user" && t.Credential == "relay-pass") && staticTurn.TurnExpiresAt is null,
+            "ice: managed TURN provider static credentials are used when WEBRTC_TURN_SECRET is absent");
+        check(IceServerConfig.Build("stun:a:3478", "turn:t:80", null, 0, 0, 42, start, "relay-user", "relay-pass").Servers.All(s => !s.Urls.StartsWith("turn")),
+            "ice: static TURN credentials are never issued without a valid user and session");
     }
 
 }
