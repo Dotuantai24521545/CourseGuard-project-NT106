@@ -13,6 +13,8 @@ internal sealed class ClassroomApi(TimeProvider? clock = null)
     internal const int CloseReplaced = 4000;
     internal const int CloseRoomClosed = 4001;
     private const int MaxConnectionsPerSession = 32;
+    private const int MaxSignalsPerWindow = 400;
+    private const int OutboundQueueCapacity = 512;
     // One classroom window opens two sockets: the WebRTC page (/classroom-relay) and the native form
     // (/api/classroom/stream). They are separate roster channels so they do not replace each other.
     internal const string WebRtcChannel = "webrtc";
@@ -111,7 +113,7 @@ internal sealed class ClassroomApi(TimeProvider? clock = null)
         using var socket=await ctx.WebSockets.AcceptWebSocketAsync();
         using var lifetime=CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
         lifetime.CancelAfter(TimeSpan.FromHours(2));var ct=lifetime.Token;
-        var queue=Channel.CreateBounded<byte[]>(128);var key=Guid.NewGuid();
+        var queue=Channel.CreateBounded<byte[]>(OutboundQueueCapacity);var key=Guid.NewGuid();
         var self=new Peer(user,queue,socket,lifetime);
         long? expectedCloseVersion=role=="teacher"?null:closeVersion;
         var added=roster.Add(key,user,session,self,MaxConnectionsPerSession,expectedCloseVersion,channel);
@@ -152,7 +154,7 @@ internal sealed class ClassroomApi(TimeProvider? clock = null)
                 }while(!result.EndOfMessage);
                 if(result.MessageType!=WebSocketMessageType.Text||self.CloseCode!=0)continue;
                 if(DateTimeOffset.UtcNow-window>TimeSpan.FromSeconds(10)){window=DateTimeOffset.UtcNow;count=0;}
-                if(++count>100)
+                if(++count>MaxSignalsPerWindow)
                 {
                     ctx.RequestServices.GetRequiredService<ILogger<ClassroomApi>>()
                         .LogWarning("Classroom signaling rate limit reached for session {Session}, user {User}, channel {Channel}",session,user,channel);
@@ -165,10 +167,15 @@ internal sealed class ClassroomApi(TimeProvider? clock = null)
                 try{row=JsonNode.Parse(ms.ToArray()) as JsonObject;}catch(System.Text.Json.JsonException){continue;}
                 if(row is null)continue;
                 var type=row["signal_type"]?.ToString()??row["type"]?.ToString()??"";
+                if(type=="ping")
+                {
+                    var pong=new JsonObject{["signal_type"]="pong",["ts"]=row["ts"]?.DeepClone()??DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()};
+                    Forward(new[]{self},Encoding.UTF8.GetBytes(pong.ToJsonString()));
+                    continue;
+                }
                 if(role!="teacher"&&ClassroomSignalRules.IsTeacherOnly(type))continue;
                 if(type=="participant-leave")self.SentLeave=true;
-                Stamp(row,user,role,account.FullName,session);
-                row["connection_epoch"]=channel==WebRtcChannel?JsonValue.Create(added.Epoch):null;
+                Stamp(row,user,role,account.FullName,session,added.Epoch);
                 int? target=int.TryParse(row["receiver_id"]?.ToString(),out var receiver)?receiver:null;
                 if(target is null&&!string.IsNullOrEmpty(row["receiver_id"]?.ToString()))continue;
                 Forward(roster.Targets(key,session,target),Encoding.UTF8.GetBytes(row.ToJsonString()));
@@ -185,9 +192,8 @@ internal sealed class ClassroomApi(TimeProvider? clock = null)
             {
                 var leave=new JsonObject{["id"]=Guid.NewGuid().ToString("N"),["signal_type"]="participant-leave",["receiver_id"]=null,
                     ["payload"]=new JsonObject{["n"]=account.FullName,["reason"]="disconnected"},["created_at"]=DateTimeOffset.UtcNow.ToString("O")};
-                Stamp(leave,user,role,account.FullName,session);
-                leave["connection_epoch"]=added.Epoch;
-                Forward(roster.InSession(session),Encoding.UTF8.GetBytes(leave.ToJsonString()));
+                Stamp(leave,user,role,account.FullName,session,added.Epoch);
+                Forward(roster.InSession(session,channel:WebRtcChannel),Encoding.UTF8.GetBytes(leave.ToJsonString()));
             }
             // A graceful close (replaced/room closed) lets the sender finish its close frame; otherwise stop it now.
             if(self.CloseCode==0)lifetime.Cancel();
@@ -195,10 +201,11 @@ internal sealed class ClassroomApi(TimeProvider? clock = null)
             lifetime.Cancel();
         }
     }
-    private static void Stamp(JsonObject row,int user,string role,string name,int session)
+    private static void Stamp(JsonObject row,int user,string role,string name,int session,long epoch)
     {
         row["sender_id"]=user.ToString();row["senderId"]=user;row["sender_role"]=role;row["senderRole"]=role;
         row["sender_name"]=name;row["senderName"]=name;row["session_id"]=session;row["sessionId"]=session;
+        if(epoch>0)row["connection_epoch"]=epoch;
     }
     private static void Forward(IEnumerable<Peer> peers,byte[] bytes)
     {
