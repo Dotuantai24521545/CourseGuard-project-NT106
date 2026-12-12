@@ -17,18 +17,12 @@
     };
 
     const MAX_STUDENTS = 5;
-    const CAMERA_MAX_BITRATE = 450_000;
-    const OFFER_RETRY_MS = 2500;
-    const ICE_CONNECT_TIMEOUT_MS = 12000;
-    const MAX_OFFER_RETRIES = 3;
-    const MAX_REPLAY_CANDIDATES = 32;
     const TEACHER_ROLE = "teacher";
     const STUDENT_ROLE = "student";
     const SCREEN_KEY = "teacher-screen";
     const canvas = document.getElementById("mediaCanvas");
     const mainStage = document.getElementById("mainStage");
     const filmstrip = document.getElementById("filmstrip");
-    const resumeAudioButton = document.getElementById("resumeAudio");
 
     const state = {
         config: null,
@@ -38,7 +32,6 @@
         localStream: null,
         localCameraTrack: null,
         localAudioTrack: null,
-        micRequest: 0,
         screenTrack: null,
         screenStream: null,
         micEnabled: true,
@@ -46,11 +39,11 @@
         handRaised: false,
         screenSharing: false,
         peers: new Map(),
-        remoteAudio: new Map(),
         participants: new Map(),
         makingOffers: new Set(),
         pendingIceCandidates: new Map(),
-        signalChains: new Map(),
+        // Signals are handled one at a time in arrival order (see handleSignal).
+        signalChain: Promise.resolve(),
         announcedPeerIds: new Set(),
         presenceTimers: [],
         currentScreenShareOwnerId: null,
@@ -190,10 +183,6 @@
             video.autoplay = true;
             video.playsInline = true;
             video.disablePictureInPicture = true;
-            video.addEventListener("loadeddata", () => tile.classList.remove("video-waiting"));
-            video.addEventListener("emptied", () => {
-                tile.classList.toggle("video-waiting", !tile.classList.contains("screen"));
-            });
 
             placeholder = document.createElement("div");
             placeholder.className = "video-placeholder";
@@ -248,17 +237,11 @@
             pinButton.textContent = options.pinned ? "📌 Bỏ ghim" : "📌 Ghim";
             pinButton.title = options.pinned ? "Bỏ ghim, trở về lưới" : "Ghim để phóng to";
         }
-        video.muted = true;
+        video.muted = !!options.muted;
 
         if (video.srcObject !== (stream || null)) {
             video.srcObject = stream || null;
         }
-        tile.classList.toggle("video-waiting", !options.screen && (!stream || video.readyState < 2));
-        const interrupted = options.connectionState === "disconnected" || options.connectionState === "failed";
-        tile.classList.toggle("video-interrupted", interrupted);
-        placeholder.dataset.status = interrupted
-            ? "Kết nối video gián đoạn"
-            : options.cameraOff ? "Camera đang tắt" : "Đang chờ hình ảnh";
 
         const avatarCircle = placeholder.querySelector(".avatar-circle");
         const avatarName = placeholder.querySelector(".avatar-name");
@@ -287,48 +270,13 @@
 
     // The browser pauses a video element when detachUnusedTiles takes its tile out of the page, and
     // putting the tile back does not restart it (autoplay only applies when a new source loads).
-    // Tiles are cached and come back with the same stream, so resume the video after a layout change.
+    // Tiles are cached and come back with the same stream, so without this a tile shown again after
+    // a screen share stays frozen, and a participant's audio, which plays through it, stays silent.
     function resumeTileVideo(tile) {
         const video = tile.querySelector("video");
         if (video?.srcObject && video.paused) {
             video.play()?.catch?.(() => { });
         }
-    }
-
-    async function playRemoteAudio(key, output) {
-        try {
-            await output.element.play();
-            output.blocked = false;
-        } catch (error) {
-            if (state.remoteAudio.get(key) !== output) return;
-            if (!output.blocked) post("log", { message: `Không phát được âm thanh của ${key}: ${error.message}` });
-            output.blocked = true;
-        }
-        resumeAudioButton.hidden = ![...state.remoteAudio.values()].some(item => item.blocked);
-    }
-
-    function attachRemoteAudio(key, track) {
-        const existing = state.remoteAudio.get(key);
-        if (existing?.track === track) return;
-        removeRemoteAudio(key);
-
-        // Keep audio connected independently of tiles, pinning and screen-share layout changes.
-        const element = document.createElement("audio");
-        element.autoplay = true;
-        element.srcObject = new MediaStream([track]);
-        const output = { track, element, blocked: false };
-        state.remoteAudio.set(key, output);
-        document.body.appendChild(element);
-        void playRemoteAudio(key, output);
-    }
-
-    function removeRemoteAudio(key) {
-        const output = state.remoteAudio.get(key);
-        if (!output) return;
-        state.remoteAudio.delete(key);
-        output.element.srcObject = null;
-        output.element.remove();
-        resumeAudioButton.hidden = ![...state.remoteAudio.values()].some(item => item.blocked);
     }
 
     function detachUnusedTiles(activeKeys) {
@@ -356,7 +304,7 @@
             state.pinnedKey = null;
         }
         if (hasScreenShare) return SCREEN_KEY;
-        if (isStudent() && availableKeys.size < 4) {
+        if (isStudent()) {
             const teacherKey = teacherParticipantKey();
             if (teacherKey && availableKeys.has(teacherKey)) return teacherKey;
         }
@@ -390,7 +338,6 @@
         if (hasScreenShare) availableKeys.add(SCREEN_KEY);
         const pinned = resolvePinnedKey(availableKeys, hasScreenShare);
         state.effectivePinnedKey = pinned;
-        mainStage.dataset.columns = availableKeys.size >= 5 ? "3" : availableKeys.size >= 2 ? "2" : "1";
         const placement = (key) => ({ pinned: pinned === key, focused: pinned === key, strip: !!pinned && pinned !== key });
 
         const tiles = [];
@@ -414,12 +361,13 @@
             })]);
         }
 
-        // Keep the presenter's camera beside the shared screen; the side column scrolls.
+        // The presenter keeps a camera tile beside the screen: their audio plays through it, so
+        // hiding it would silence them for the whole presentation. Every tile stays in the page
+        // for the same reason; the side column scrolls instead.
         for (const participant of participantsInOrder) {
             const participantKey = makePeerKey(participant.id);
             tiles.push([participantKey, createTile(participantKey, participant.displayName, participant.cameraStream || participant.stream || null, {
                 cameraOff: participant.cameraEnabled === false,
-                connectionState: participant.connectionState,
                 role: participant.role,
                 handRaised: participant.handRaised === true,
                 ...placement(participantKey)
@@ -489,10 +437,22 @@
         }
 
         const stream = new MediaStream();
-        const audioTrack = await requestMicrophoneTrack();
-        const wantCamera = state.config.cameraEnabled !== false;
-        const videoTrack = wantCamera ? await requestCameraTrack() : null;
-
+        const audioTrack = await requestTrack("audio", {
+            audio: {
+                echoCancellation: true,
+                noiseSuppression: true,
+                autoGainControl: true
+            },
+            video: false
+        });
+        const videoTrack = await requestTrack("video", {
+            audio: false,
+            video: {
+                width: { ideal: 1280 },
+                height: { ideal: 720 },
+                frameRate: { ideal: 24, max: 30 }
+            }
+        });
 
         if (audioTrack) stream.addTrack(audioTrack);
         if (videoTrack) stream.addTrack(videoTrack);
@@ -503,12 +463,12 @@
         // Start with what the user picked before joining (both on when nothing was picked). A
         // device that is missing stays off whatever was picked.
         const wantMic = state.config.micEnabled !== false;
+        const wantCamera = state.config.cameraEnabled !== false;
         if (audioTrack) audioTrack.enabled = wantMic;
         if (videoTrack) videoTrack.enabled = wantCamera;
 
         state.localStream = stream;
         state.localAudioTrack = audioTrack;
-        watchMicrophoneTrack(audioTrack);
         state.localCameraTrack = videoTrack;
         state.micEnabled = !!audioTrack && wantMic;
         state.cameraEnabled = !!videoTrack && wantCamera;
@@ -520,30 +480,6 @@
             hasCamera: !!videoTrack
         });
         renderLayout();
-    }
-
-    function requestMicrophoneTrack() {
-        return requestTrack("audio", {
-            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-            video: false
-        });
-    }
-
-    function watchMicrophoneTrack(track) {
-        track?.addEventListener?.("ended", () => {
-            if (state.localAudioTrack === track) void setMicEnabled(false);
-        }, { once: true });
-    }
-
-    function requestCameraTrack() {
-        return requestTrack("video", {
-            audio: false,
-            video: {
-                width: { ideal: 640 },
-                height: { ideal: 360 },
-                frameRate: { ideal: 15, max: 20 }
-            }
-        });
     }
 
     async function requestTrack(kind, constraints) {
@@ -587,8 +523,8 @@
             id: String(row.sender_id),
             role: String(row.sender_role || payload.r || "").toLowerCase(),
             displayName: payload.n || payload.displayName || row.sender_name || row.sender_id,
-            cameraEnabled: payload.c === undefined ? payload.cameraEnabled : payload.c === 1 || payload.c === true,
-            micEnabled: payload.m === undefined ? payload.micEnabled : payload.m === 1 || payload.m === true,
+            cameraEnabled: payload.c === undefined ? payload.cameraEnabled !== false : payload.c === 1,
+            micEnabled: payload.m === undefined ? payload.micEnabled !== false : payload.m === 1,
             // Only presence and hand messages carry h; other signals leave the hand as it was.
             handRaised: payload.h === undefined ? undefined : payload.h === 1,
             cameraStream: null,
@@ -607,20 +543,22 @@
         });
 
         state.peers.set(key, peer);
-        peer.replayCandidates = [];
 
         const tracks = state.localStream?.getTracks() || [];
         for (const track of tracks) {
-            const sender = peer.addTrack(track, state.localStream);
-            if (track.kind === "audio") peer._courseGuardMicrophoneSender = sender;
-            if (track.kind === "video") peer._courseGuardCameraSender = sender;
+            peer.addTrack(track, state.localStream);
         }
 
-        if (shouldInitiateOffer(key)) {
-            if (!peer._courseGuardMicrophoneSender)
-                peer._courseGuardMicrophoneSender = peer.addTransceiver("audio", { direction: "sendrecv" }).sender;
-            if (!peer._courseGuardCameraSender)
-                peer._courseGuardCameraSender = peer.addTransceiver("video", { direction: "sendrecv", streams: [state.localStream] }).sender;
+        // The teacher writes every offer, and an offer only carries the media kinds it has a
+        // transceiver for. Without this a teacher with no microphone (or camera) would send an offer
+        // with no audio (or video) section, and the student's microphone (or camera) could never
+        // be sent back. Receive-only transceivers keep both sections in the offer.
+        if (isTeacher()) {
+            for (const kind of ["audio", "video"]) {
+                if (!tracks.some((track) => track.kind === kind)) {
+                    peer.addTransceiver(kind, { direction: "recvonly" });
+                }
+            }
         }
 
         if (isTeacher() && state.screenSharing && state.screenTrack && state.screenStream) {
@@ -629,16 +567,14 @@
 
         peer.onicecandidate = (event) => {
             if (event.candidate) {
-                const candidate = minimizeIceCandidate(event.candidate);
-                if (peer.replayCandidates.length < MAX_REPLAY_CANDIDATES)
-                    peer.replayCandidates.push(candidate);
-                void state.signaling?.send("ice-candidate", candidate, key).catch(error =>
-                    post("log", { message: `ICE send failed for ${key}: ${error.message}` }));
+                void state.signaling?.send("ice-candidate", minimizeIceCandidate(event.candidate), key);
             }
         };
 
         peer.onnegotiationneeded = async () => {
-            if (!shouldInitiateOffer(key) || peer.signalingState !== "stable") return;
+            if (!isTeacher()) {
+                return;
+            }
 
             try {
                 await makeOffer(key);
@@ -648,6 +584,7 @@
         };
 
         peer.ontrack = (event) => {
+            const stream = event.streams[0] || new MediaStream([event.track]);
             const participant = state.participants.get(key) || {
                 id: key,
                 role: "remote",
@@ -655,105 +592,38 @@
                 cameraEnabled: true,
                 micEnabled: true
             };
-            if (event.track.kind === "audio") {
-                attachRemoteAudio(key, event.track);
-            } else {
-                const stream = event.streams[0] || new MediaStream([event.track]);
-                if (isScreenTrackEvent(key, participant, stream)) {
-                    participant.screenStream = stream;
-                    if (isRemoteScreenOwner(key) || state.pendingScreenShareOwnerId === key) {
-                        state.screenStream = stream;
-                        state.currentScreenShareOwnerId = key;
-                        state.pendingScreenShareOwnerId = null;
-                        post("screen-share-track-ready", { userId: key });
-                        postState("screen-share-track-ready");
-                    }
-                } else {
-                    participant.cameraStream = stream;
-                    participant.stream = stream;
+            const isScreenTrack = event.track.kind === "video" && isScreenTrackEvent(key, participant, stream);
+            if (isScreenTrack) {
+                participant.screenStream = stream;
+                if (isRemoteScreenOwner(key) || state.pendingScreenShareOwnerId === key) {
+                    state.screenStream = stream;
+                    state.currentScreenShareOwnerId = key;
+                    state.pendingScreenShareOwnerId = null;
+                    post("screen-share-track-ready", { userId: key });
+                    postState("screen-share-track-ready");
                 }
+            } else {
+                participant.cameraStream = stream;
+                participant.stream = stream;
             }
             state.participants.set(key, participant);
 
+            post("peer-connected", { userId: key, displayName: participant.displayName });
+            postState("connected");
             renderLayout();
         };
 
         peer.onconnectionstatechange = () => {
-            const status = peer.connectionState;
-            const participant = state.participants.get(key);
-            if (participant) participant.connectionState = status;
-            post("peer-state", { userId: key, state: status });
-            if (status === "connected") {
-                window.clearTimeout(peer.connectTimer);
-                peer._courseGuardRestartedIce = false;
-                void limitCameraBitrate(peer, key);
-            } else if (status === "failed" || status === "disconnected") {
-                watchPeerConnection(key, peer, OFFER_RETRY_MS);
+            const connectionState = peer.connectionState;
+            post("peer-state", { userId: key, state: connectionState });
+            if (connectionState === "failed" || connectionState === "closed" || connectionState === "disconnected") {
+                if (connectionState !== "disconnected") {
+                    closePeer(key, true);
+                }
             }
-            renderLayout();
         };
 
         return peer;
-    }
-
-    function watchPeerConnection(key, peer, timeout) {
-        if (!shouldInitiateOffer(key) || peer._courseGuardRestartedIce || peer.connectionState === "connected") return;
-        window.clearTimeout(peer.connectTimer);
-        peer.connectTimer = window.setTimeout(() => {
-            if (state.peers.get(key) !== peer || peer.connectionState === "connected"
-                || peer.signalingState !== "stable" || peer._courseGuardRestartedIce) return;
-            peer._courseGuardRestartedIce = true;
-            peer.restartIce();
-            void makeOffer(key).catch(error => post("log", { message: `ICE restart failed for ${key}: ${error.message}` }));
-        }, timeout);
-    }
-
-    async function replayDescription(key, peer, type, description) {
-        const candidates = peer.replayCandidates.slice();
-        await state.signaling?.send(type, description, key);
-        for (const candidate of candidates)
-            await state.signaling?.send("ice-candidate", candidate, key);
-    }
-
-    function retryOffer(key, peer, pending) {
-        peer.offerTimer = window.setTimeout(async () => {
-            if (state.peers.get(key) !== peer || peer.pendingOffer !== pending
-                || peer.signalingState !== "have-local-offer") return;
-            if (pending.retries >= MAX_OFFER_RETRIES) {
-                const participant = state.participants.get(key);
-                if (participant && peer.connectionState !== "connected") {
-                    participant.connectionState = "failed";
-                    renderLayout();
-                }
-                return;
-            }
-            pending.retries++;
-            try {
-                await replayDescription(key, peer, "offer", pending.description);
-            } catch (error) {
-                post("log", { message: `Offer retry failed for ${key}: ${error.message}` });
-            }
-            if (state.peers.get(key) === peer && peer.pendingOffer === pending)
-                retryOffer(key, peer, pending);
-        }, OFFER_RETRY_MS);
-    }
-
-    async function limitCameraBitrate(peer, key) {
-        const sender = peer._courseGuardCameraSender;
-        if (!sender?.getParameters || !sender.setParameters) return;
-        try {
-            const parameters = sender.getParameters();
-            if (!parameters.encodings?.length) return;
-            const encoding = parameters.encodings[0];
-            encoding.maxBitrate = CAMERA_MAX_BITRATE;
-            encoding.maxFramerate = 20;
-            const capture = sender.track?.getSettings?.();
-            if (capture?.width && capture.height)
-                encoding.scaleResolutionDownBy = Math.max(1, capture.width / 640, capture.height / 360);
-            await sender.setParameters(parameters);
-        } catch (error) {
-            post("log", { message: `Không đặt được giới hạn camera cho ${key}: ${error.message}` });
-        }
     }
 
     function isScreenTrackEvent(peerId, participant, stream) {
@@ -779,27 +649,22 @@
         return {
             candidate: json.candidate,
             sdpMid: json.sdpMid,
-            sdpMLineIndex: json.sdpMLineIndex,
-            usernameFragment: json.usernameFragment
+            sdpMLineIndex: json.sdpMLineIndex
         };
     }
 
     function upsertRemoteParticipant(row) {
         const participant = normalizeParticipant(row);
-        const existing = state.participants.get(participant.id);
+        const existing = state.participants.get(participant.id) || {};
         state.participants.set(participant.id, {
             ...existing,
             ...participant,
-            cameraEnabled: participant.cameraEnabled ?? existing?.cameraEnabled ?? true,
-            micEnabled: participant.micEnabled ?? existing?.micEnabled ?? true,
-            handRaised: participant.handRaised ?? existing?.handRaised ?? false,
-            cameraStream: existing?.cameraStream || existing?.stream || null,
-            screenStream: existing?.screenStream || null,
-            stream: existing?.stream || null
+            handRaised: participant.handRaised ?? existing.handRaised ?? false,
+            cameraStream: existing.cameraStream || existing.stream || null,
+            screenStream: existing.screenStream || null,
+            stream: existing.stream || null
         });
-        if (!existing || existing.role !== participant.role || existing.displayName !== participant.displayName
-            || (participant.cameraEnabled !== undefined && existing.cameraEnabled !== participant.cameraEnabled)
-            || (participant.handRaised !== undefined && existing.handRaised !== participant.handRaised)) renderLayout();
+        renderLayout();
         return participant;
     }
 
@@ -816,8 +681,6 @@
 
     function queueIceCandidate(key, candidatePayload) {
         const queue = state.pendingIceCandidates.get(key) || [];
-        if (queue.length >= MAX_REPLAY_CANDIDATES || queue.some(candidate =>
-            candidate.candidate === candidatePayload.candidate && candidate.sdpMid === candidatePayload.sdpMid)) return;
         queue.push(candidatePayload);
         state.pendingIceCandidates.set(key, queue);
     }
@@ -860,53 +723,38 @@
 
         try {
             const peer = createPeerConnection(key);
-            if (peer.signalingState !== "stable") return;
             const offer = await peer.createOffer();
-            peer.replayCandidates = [];
             await peer.setLocalDescription(offer);
-            if (state.peers.get(key) !== peer || peer.signalingState !== "have-local-offer") return;
-            const description = {
+            await state.signaling?.send("offer", {
                 type: peer.localDescription.type,
                 sdp: peer.localDescription.sdp
-            };
-            const pending = { description, retries: 0 };
-            peer.pendingOffer = pending;
-            retryOffer(key, peer, pending);
-            await state.signaling?.send("offer", description, key);
+            }, key);
         } finally {
             state.makingOffers.delete(key);
         }
     }
 
-    function shouldInitiateOffer(peerId) {
-        if (isTeacher()) return true;
-        const participant = state.participants.get(makePeerKey(peerId));
-        return participant?.role === STUDENT_ROLE
-            && String(state.config.userId) < String(peerId);
-    }
-
-    function shouldSendOffer(participantId) {
-        if (!shouldInitiateOffer(participantId)) return false;
+    function shouldSendTeacherOffer(participantId) {
+        if (!isTeacher()) {
+            return false;
+        }
 
         const peer = state.peers.get(makePeerKey(participantId));
         if (!peer) {
             return true;
         }
 
-        return peer.signalingState === "stable"
-            && peer.connectionState !== "connected"
+        return peer.connectionState !== "connected"
             && peer.connectionState !== "completed";
     }
 
+    // The signaling client delivers messages without waiting for the previous one. Handling an
+    // offer awaits several steps, so a second offer (the teacher re-offers on every presence
+    // re-announce) or an ICE candidate could interleave with it and see a half-applied or rolled
+    // back description. Chain them so each signal starts after the previous one finished.
     function handleSignal(row) {
-        // Preserve SDP/ICE order for one peer without blocking everybody else joining.
-        const key = String(row.sender_id);
-        const previous = state.signalChains.get(key) || Promise.resolve();
-        const run = previous.then(() => processSignal(row));
-        state.signalChains.set(key, run);
-        void run.finally(() => {
-            if (state.signalChains.get(key) === run) state.signalChains.delete(key);
-        }).catch(() => { });
+        const run = state.signalChain.then(() => processSignal(row));
+        state.signalChain = run.catch(() => { });
         return run;
     }
 
@@ -987,11 +835,7 @@
             if (type === "offer") {
                 upsertRemoteParticipant(row);
                 const peer = createPeerConnection(senderId);
-                if (peer.signalingState === "stable" && peer.answeredOffer?.sdp === row.payload.sdp) {
-                    await replayDescription(senderId, peer, "answer", peer.answeredOffer.answer);
-                    return;
-                }
-                const isPolite = !shouldInitiateOffer(senderId);
+                const isPolite = isStudent();
                 const offerCollision = state.makingOffers.has(makePeerKey(senderId)) || peer.signalingState !== "stable";
 
                 if (offerCollision && !isPolite) {
@@ -1000,49 +844,26 @@
                 }
 
                 if (offerCollision && isPolite) {
-                    window.clearTimeout(peer.offerTimer);
-                    peer.pendingOffer = null;
                     await peer.setLocalDescription({ type: "rollback" });
                 }
 
-                peer.replayCandidates = [];
                 await peer.setRemoteDescription(new RTCSessionDescription(row.payload));
-                if (!peer._courseGuardMicrophoneSender) {
-                    const microphone = peer.getTransceivers().find(item => item.receiver.track.kind === "audio");
-                    if (microphone) {
-                        microphone.direction = "sendrecv";
-                        peer._courseGuardMicrophoneSender = microphone.sender;
-                    }
-                }
-                if (!peer._courseGuardCameraSender) {
-                    const camera = peer.getTransceivers?.().find(item => item.receiver.track.kind === "video");
-                    if (camera) {
-                        camera.direction = "sendrecv";
-                        peer._courseGuardCameraSender = camera.sender;
-                        camera.sender.setStreams(state.localStream);
-                    }
-                }
                 await flushPendingIceCandidates(senderId);
                 const answer = await peer.createAnswer();
                 await peer.setLocalDescription(answer);
-                const answerPayload = {
+                await state.signaling?.send("answer", {
                     type: peer.localDescription.type,
                     sdp: peer.localDescription.sdp
-                };
-                peer.answeredOffer = { sdp: row.payload.sdp, answer: answerPayload };
-                await state.signaling?.send("answer", answerPayload, senderId);
+                }, senderId);
                 return;
             }
 
             if (type === "answer") {
                 upsertRemoteParticipant(row);
                 const peer = state.peers.get(senderId);
-                if (peer?.signalingState === "have-local-offer") {
+                if (peer && peer.signalingState !== "stable") {
                     await peer.setRemoteDescription(new RTCSessionDescription(row.payload));
-                    window.clearTimeout(peer.offerTimer);
-                    peer.pendingOffer = null;
                     await flushPendingIceCandidates(senderId);
-                    watchPeerConnection(senderId, peer, ICE_CONNECT_TIMEOUT_MS);
                 }
                 return;
             }
@@ -1052,14 +873,7 @@
                 await addIceCandidateOrQueue(senderId, row.payload);
             }
         } catch (error) {
-            const key = String(row.sender_id);
-            const participant = state.participants.get(key);
-            if ((row.signal_type === "offer" || row.signal_type === "answer")
-                && participant && state.peers.get(key)?.connectionState !== "connected") {
-                participant.connectionState = "failed";
-                renderLayout();
-            }
-            post("log", { message: `Lỗi tín hiệu WebRTC của ${row.sender_id}: ${error?.message || error}` });
+            reportError(error, "Lỗi xử lý tín hiệu WebRTC.");
         }
     }
 
@@ -1073,27 +887,28 @@
             return;
         }
 
-        const isNewParticipant = !state.participants.get(participant.id)?.hasAnnouncedPresence;
+        const isNewParticipant = !state.participants.has(participant.id);
         const handWasRaised = state.participants.get(participant.id)?.handRaised === true;
         upsertRemoteParticipant(row);
-        state.participants.get(participant.id).hasAnnouncedPresence = true;
         // A presence re-announce carries the hand too (e.g. the teacher reconnected meanwhile).
         if (participant.handRaised === true && !handWasRaised) {
             post("hand-state", { userId: participant.id, displayName: participant.displayName, role: participant.role, raised: true });
         }
-        if (isNewParticipant) {
-            post("participant-joined", {
-                userId: participant.id,
-                role: participant.role,
-                displayName: participant.displayName
-            });
+        post("participant-joined", {
+            userId: participant.id,
+            role: participant.role,
+            displayName: participant.displayName
+        });
+        renderLayout();
+
+        const shouldOffer = isTeacher() && participant.role === STUDENT_ROLE;
+
+        if (shouldOffer && shouldSendTeacherOffer(participant.id)) {
+            await makeOffer(participant.id);
         }
 
         if (isNewParticipant) {
-            await state.signaling?.send("participant-join", compactParticipantPayload(), participant.id);
-        }
-        if (shouldSendOffer(participant.id)) {
-            await makeOffer(participant.id);
+            await state.signaling?.send("participant-join", compactParticipantPayload());
         }
     }
 
@@ -1113,73 +928,18 @@
     }
 
     async function setMicEnabled(enabled, fromTeacher = false) {
-        const stream = state.localStream;
-        if (!stream) return;
-
-        const request = ++state.micRequest;
-        let track = state.localAudioTrack;
-        if (track?.readyState === "ended") {
-            stream.removeTrack(track);
-            state.localAudioTrack = track = null;
-        }
-        if (enabled && !track) {
-            track = await requestMicrophoneTrack();
-            if (state.localStream !== stream || state.micRequest !== request) {
-                track?.stop();
-                return;
-            }
-            if (track) {
-                stream.addTrack(track);
-                state.localAudioTrack = track;
-                watchMicrophoneTrack(track);
-            }
-        }
-
-        state.micEnabled = !!enabled && !!track;
-        if (track) {
+        state.micEnabled = !!enabled;
+        for (const track of state.localStream?.getAudioTracks() || []) {
             track.enabled = state.micEnabled;
-            const replacements = [...state.peers.values()]
-                .map(peer => peer._courseGuardMicrophoneSender)
-                .filter(sender => sender && sender.track !== track)
-                .map(sender => sender.replaceTrack(track));
-            const results = await Promise.allSettled(replacements);
-            if (results.some(result => result.status === "rejected"))
-                post("log", { message: "Không kết nối được mic với một hoặc nhiều người trong lớp." });
         }
-        if (state.localStream !== stream || state.micRequest !== request) return;
-        post("mic-state", { enabled: state.micEnabled, unavailable: !!enabled && !track, fromTeacher });
+        post("mic-state", { enabled: state.micEnabled, fromTeacher });
         await state.signaling?.send("media-state", { m: state.micEnabled ? 1 : 0, c: state.cameraEnabled ? 1 : 0 });
     }
 
     async function setCameraEnabled(enabled) {
-        const stream = state.localStream;
-        if (!stream) return;
-
-        const request = (state.cameraRequest || 0) + 1;
-        state.cameraRequest = request;
-        let track = state.localCameraTrack;
-        if (enabled && !track) {
-            track = await requestCameraTrack();
-            if (state.localStream !== stream || state.cameraRequest !== request) {
-                track?.stop();
-                return;
-            }
-            if (track) stream.addTrack(track);
-        } else if (!enabled && track) {
-            stream.removeTrack(track);
-            track.stop();
-            track = null;
-        }
-
-        state.localCameraTrack = track;
-        state.cameraEnabled = !!track;
-        await Promise.allSettled([...state.peers.values()]
-            .filter(peer => peer._courseGuardCameraSender)
-            .map(peer => peer._courseGuardCameraSender.replaceTrack(track)));
-        if (state.localStream !== stream || state.cameraRequest !== request) return;
-        if (track) {
-            for (const [key, peer] of state.peers)
-                if (peer.connectionState === "connected") void limitCameraBitrate(peer, key);
+        state.cameraEnabled = !!enabled;
+        for (const track of state.localStream?.getVideoTracks() || []) {
+            track.enabled = state.cameraEnabled;
         }
         post("camera-state", { enabled: state.cameraEnabled });
         renderLayout();
@@ -1298,17 +1058,13 @@
         const key = makePeerKey(peerId);
         const peer = state.peers.get(key);
         if (peer) {
-            window.clearTimeout(peer.offerTimer);
-            window.clearTimeout(peer.connectTimer);
             peer.onicecandidate = null;
             peer.ontrack = null;
-            peer.onnegotiationneeded = null;
             peer.onconnectionstatechange = null;
             peer.close();
             state.peers.delete(key);
         }
         state.pendingIceCandidates.delete(key);
-        removeRemoteAudio(key);
         if (removeParticipant) {
             state.participants.delete(key);
         } else {
@@ -1324,7 +1080,6 @@
     }
 
     async function cleanup(notify = true, markLeft = true) {
-        state.micRequest++;
         try {
             if (notify && state.signaling && state.config) {
                 await state.signaling.send("participant-leave", { n: state.config.displayName });
@@ -1400,11 +1155,6 @@
     }
 
     window.addEventListener("beforeunload", () => void cleanup(true, false));
-    resumeAudioButton.addEventListener("click", () => {
-        for (const [key, output] of state.remoteAudio) {
-            if (output.blocked) void playRemoteAudio(key, output);
-        }
-    });
 
     window.CourseGuardWebRtcClassroom = {
         start,
