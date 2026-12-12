@@ -17,6 +17,7 @@
     };
 
     const MAX_STUDENTS = 5;
+    const CAMERA_MAX_BITRATE = 450_000;
     const TEACHER_ROLE = "teacher";
     const STUDENT_ROLE = "student";
     const SCREEN_KEY = "teacher-screen";
@@ -186,6 +187,10 @@
             video.autoplay = true;
             video.playsInline = true;
             video.disablePictureInPicture = true;
+            video.addEventListener("loadeddata", () => tile.classList.remove("video-waiting"));
+            video.addEventListener("emptied", () => {
+                tile.classList.toggle("video-waiting", !tile.classList.contains("screen"));
+            });
 
             placeholder = document.createElement("div");
             placeholder.className = "video-placeholder";
@@ -245,6 +250,12 @@
         if (video.srcObject !== (stream || null)) {
             video.srcObject = stream || null;
         }
+        tile.classList.toggle("video-waiting", !options.screen && (!stream || video.readyState < 2));
+        const interrupted = options.connectionState === "disconnected" || options.connectionState === "failed";
+        tile.classList.toggle("video-interrupted", interrupted);
+        placeholder.dataset.status = interrupted
+            ? "Kết nối video gián đoạn"
+            : options.cameraOff ? "Camera đang tắt" : "Đang chờ hình ảnh";
 
         const avatarCircle = placeholder.querySelector(".avatar-circle");
         const avatarName = placeholder.querySelector(".avatar-name");
@@ -342,7 +353,7 @@
             state.pinnedKey = null;
         }
         if (hasScreenShare) return SCREEN_KEY;
-        if (isStudent()) {
+        if (isStudent() && availableKeys.size < 4) {
             const teacherKey = teacherParticipantKey();
             if (teacherKey && availableKeys.has(teacherKey)) return teacherKey;
         }
@@ -376,6 +387,7 @@
         if (hasScreenShare) availableKeys.add(SCREEN_KEY);
         const pinned = resolvePinnedKey(availableKeys, hasScreenShare);
         state.effectivePinnedKey = pinned;
+        mainStage.dataset.columns = availableKeys.size >= 5 ? "3" : availableKeys.size >= 2 ? "2" : "1";
         const placement = (key) => ({ pinned: pinned === key, focused: pinned === key, strip: !!pinned && pinned !== key });
 
         const tiles = [];
@@ -404,6 +416,7 @@
             const participantKey = makePeerKey(participant.id);
             tiles.push([participantKey, createTile(participantKey, participant.displayName, participant.cameraStream || participant.stream || null, {
                 cameraOff: participant.cameraEnabled === false,
+                connectionState: participant.connectionState,
                 role: participant.role,
                 handRaised: participant.handRaised === true,
                 ...placement(participantKey)
@@ -523,9 +536,9 @@
         return requestTrack("video", {
             audio: false,
             video: {
-                width: { ideal: 1280 },
-                height: { ideal: 720 },
-                frameRate: { ideal: 24, max: 30 }
+                width: { ideal: 640 },
+                height: { ideal: 360 },
+                frameRate: { ideal: 15, max: 20 }
             }
         });
     }
@@ -571,8 +584,8 @@
             id: String(row.sender_id),
             role: String(row.sender_role || payload.r || "").toLowerCase(),
             displayName: payload.n || payload.displayName || row.sender_name || row.sender_id,
-            cameraEnabled: payload.c === undefined ? payload.cameraEnabled !== false : payload.c === 1,
-            micEnabled: payload.m === undefined ? payload.micEnabled !== false : payload.m === 1,
+            cameraEnabled: payload.c === undefined ? payload.cameraEnabled : payload.c === 1 || payload.c === true,
+            micEnabled: payload.m === undefined ? payload.micEnabled : payload.m === 1 || payload.m === true,
             // Only presence and hand messages carry h; other signals leave the hand as it was.
             handRaised: payload.h === undefined ? undefined : payload.h === 1,
             cameraStream: null,
@@ -617,7 +630,7 @@
         };
 
         peer.onnegotiationneeded = async () => {
-            if (!shouldInitiateOffer(key)) return;
+            if (!shouldInitiateOffer(key) || peer.signalingState !== "stable") return;
 
             try {
                 await makeOffer(key);
@@ -654,22 +667,43 @@
             }
             state.participants.set(key, participant);
 
-            post("peer-connected", { userId: key, displayName: participant.displayName });
-            postState("connected");
             renderLayout();
         };
 
         peer.onconnectionstatechange = () => {
-            const connectionState = peer.connectionState;
-            post("peer-state", { userId: key, state: connectionState });
-            if (connectionState === "failed" || connectionState === "closed" || connectionState === "disconnected") {
-                if (connectionState !== "disconnected") {
-                    closePeer(key, true);
-                }
+            const status = peer.connectionState;
+            const participant = state.participants.get(key);
+            if (participant) participant.connectionState = status;
+            post("peer-state", { userId: key, state: status });
+            if (status === "connected") {
+                peer._courseGuardRestartedIce = false;
+                void limitCameraBitrate(peer, key);
+            } else if (status === "failed" && shouldInitiateOffer(key) && !peer._courseGuardRestartedIce) {
+                peer._courseGuardRestartedIce = true;
+                peer.restartIce();
             }
+            renderLayout();
         };
 
         return peer;
+    }
+
+    async function limitCameraBitrate(peer, key) {
+        const sender = peer._courseGuardCameraSender;
+        if (!sender?.getParameters || !sender.setParameters) return;
+        try {
+            const parameters = sender.getParameters();
+            if (!parameters.encodings?.length) return;
+            const encoding = parameters.encodings[0];
+            encoding.maxBitrate = CAMERA_MAX_BITRATE;
+            encoding.maxFramerate = 20;
+            const capture = sender.track?.getSettings?.();
+            if (capture?.width && capture.height)
+                encoding.scaleResolutionDownBy = Math.max(1, capture.width / 640, capture.height / 360);
+            await sender.setParameters(parameters);
+        } catch (error) {
+            post("log", { message: `Không đặt được giới hạn camera cho ${key}: ${error.message}` });
+        }
     }
 
     function isScreenTrackEvent(peerId, participant, stream) {
@@ -701,16 +735,20 @@
 
     function upsertRemoteParticipant(row) {
         const participant = normalizeParticipant(row);
-        const existing = state.participants.get(participant.id) || {};
+        const existing = state.participants.get(participant.id);
         state.participants.set(participant.id, {
             ...existing,
             ...participant,
-            handRaised: participant.handRaised ?? existing.handRaised ?? false,
-            cameraStream: existing.cameraStream || existing.stream || null,
-            screenStream: existing.screenStream || null,
-            stream: existing.stream || null
+            cameraEnabled: participant.cameraEnabled ?? existing?.cameraEnabled ?? true,
+            micEnabled: participant.micEnabled ?? existing?.micEnabled ?? true,
+            handRaised: participant.handRaised ?? existing?.handRaised ?? false,
+            cameraStream: existing?.cameraStream || existing?.stream || null,
+            screenStream: existing?.screenStream || null,
+            stream: existing?.stream || null
         });
-        renderLayout();
+        if (!existing || existing.role !== participant.role || existing.displayName !== participant.displayName
+            || (participant.cameraEnabled !== undefined && existing.cameraEnabled !== participant.cameraEnabled)
+            || (participant.handRaised !== undefined && existing.handRaised !== participant.handRaised)) renderLayout();
         return participant;
     }
 
@@ -940,7 +978,14 @@
                 await addIceCandidateOrQueue(senderId, row.payload);
             }
         } catch (error) {
-            reportError(error, "Lỗi xử lý tín hiệu WebRTC.");
+            const key = String(row.sender_id);
+            const participant = state.participants.get(key);
+            if ((row.signal_type === "offer" || row.signal_type === "answer")
+                && participant && state.peers.get(key)?.connectionState !== "connected") {
+                participant.connectionState = "failed";
+                renderLayout();
+            }
+            post("log", { message: `Lỗi tín hiệu WebRTC của ${row.sender_id}: ${error?.message || error}` });
         }
     }
 
@@ -954,26 +999,28 @@
             return;
         }
 
-        const isNewParticipant = !state.participants.has(participant.id);
+        const isNewParticipant = !state.participants.get(participant.id)?.hasAnnouncedPresence;
         const handWasRaised = state.participants.get(participant.id)?.handRaised === true;
         upsertRemoteParticipant(row);
+        state.participants.get(participant.id).hasAnnouncedPresence = true;
         // A presence re-announce carries the hand too (e.g. the teacher reconnected meanwhile).
         if (participant.handRaised === true && !handWasRaised) {
             post("hand-state", { userId: participant.id, displayName: participant.displayName, role: participant.role, raised: true });
         }
-        post("participant-joined", {
-            userId: participant.id,
-            role: participant.role,
-            displayName: participant.displayName
-        });
-        renderLayout();
+        if (isNewParticipant) {
+            post("participant-joined", {
+                userId: participant.id,
+                role: participant.role,
+                displayName: participant.displayName
+            });
+        }
 
         if (shouldSendOffer(participant.id)) {
             await makeOffer(participant.id);
         }
 
         if (isNewParticipant) {
-            await state.signaling?.send("participant-join", compactParticipantPayload());
+            await state.signaling?.send("participant-join", compactParticipantPayload(), participant.id);
         }
     }
 
@@ -1057,6 +1104,10 @@
             .filter(peer => peer._courseGuardCameraSender)
             .map(peer => peer._courseGuardCameraSender.replaceTrack(track)));
         if (state.localStream !== stream || state.cameraRequest !== request) return;
+        if (track) {
+            for (const [key, peer] of state.peers)
+                if (peer.connectionState === "connected") void limitCameraBitrate(peer, key);
+        }
         post("camera-state", { enabled: state.cameraEnabled });
         renderLayout();
         await state.signaling?.send("media-state", { m: state.micEnabled ? 1 : 0, c: state.cameraEnabled ? 1 : 0 });
