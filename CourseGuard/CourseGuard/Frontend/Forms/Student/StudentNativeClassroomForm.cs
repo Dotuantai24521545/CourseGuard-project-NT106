@@ -1149,11 +1149,7 @@ namespace CourseGuard.Frontend.Forms.Student
         {
             if (_isWebRtcMediaActive && _webRtcHost != null && !_webRtcHost.IsDisposed)
             {
-                _isMicOn = !_isMicOn;
-                _btnMic.BackColor = _isMicOn ? AppColors.Warning : AppColors.AccentBlue;
-                UpdateClassroomPresentation();
-                await _webRtcHost.SetMicEnabledAsync(_isMicOn);
-                SafeAddEvent(_isMicOn ? "Đã bật mic WebRTC từ nút native." : "Đã tắt mic WebRTC từ nút native.");
+                await _webRtcHost.SetMicEnabledAsync(!_isMicOn);
                 return;
             }
 
@@ -1169,6 +1165,19 @@ namespace CourseGuard.Frontend.Forms.Student
             if (string.Equals(e.EventName, "room-closed", StringComparison.OrdinalIgnoreCase))
             {
                 this.InvokeIfRequired(CloseBecauseClassEnded);
+                return;
+            }
+            if (string.Equals(e.EventName, "mic-state", StringComparison.OrdinalIgnoreCase))
+            {
+                bool enabled = e.Payload.TryGetProperty("enabled", out var value) && value.ValueKind == System.Text.Json.JsonValueKind.True;
+                bool unavailable = e.Payload.TryGetProperty("unavailable", out var failure) && failure.ValueKind == System.Text.Json.JsonValueKind.True;
+                this.InvokeIfRequired(() =>
+                {
+                    _isMicOn = enabled;
+                    UpdateClassroomPresentation();
+                    if (unavailable)
+                        SetLiveStatus("Không mở được mic. Kiểm tra thiết bị và quyền microphone trên Windows.");
+                });
                 return;
             }
             if (!string.Equals(e.EventName, "local-media-state", StringComparison.OrdinalIgnoreCase)) return;

@@ -23,6 +23,7 @@
     const canvas = document.getElementById("mediaCanvas");
     const mainStage = document.getElementById("mainStage");
     const filmstrip = document.getElementById("filmstrip");
+    const resumeAudioButton = document.getElementById("resumeAudio");
 
     const state = {
         config: null,
@@ -32,6 +33,7 @@
         localStream: null,
         localCameraTrack: null,
         localAudioTrack: null,
+        micRequest: 0,
         screenTrack: null,
         screenStream: null,
         micEnabled: true,
@@ -39,6 +41,7 @@
         handRaised: false,
         screenSharing: false,
         peers: new Map(),
+        remoteAudio: new Map(),
         participants: new Map(),
         makingOffers: new Set(),
         pendingIceCandidates: new Map(),
@@ -237,7 +240,7 @@
             pinButton.textContent = options.pinned ? "📌 Bỏ ghim" : "📌 Ghim";
             pinButton.title = options.pinned ? "Bỏ ghim, trở về lưới" : "Ghim để phóng to";
         }
-        video.muted = !!options.muted;
+        video.muted = true;
 
         if (video.srcObject !== (stream || null)) {
             video.srcObject = stream || null;
@@ -270,13 +273,48 @@
 
     // The browser pauses a video element when detachUnusedTiles takes its tile out of the page, and
     // putting the tile back does not restart it (autoplay only applies when a new source loads).
-    // Tiles are cached and come back with the same stream, so without this a tile shown again after
-    // a screen share stays frozen, and a participant's audio, which plays through it, stays silent.
+    // Tiles are cached and come back with the same stream, so resume the video after a layout change.
     function resumeTileVideo(tile) {
         const video = tile.querySelector("video");
         if (video?.srcObject && video.paused) {
             video.play()?.catch?.(() => { });
         }
+    }
+
+    async function playRemoteAudio(key, output) {
+        try {
+            await output.element.play();
+            output.blocked = false;
+        } catch (error) {
+            if (state.remoteAudio.get(key) !== output) return;
+            if (!output.blocked) post("log", { message: `Không phát được âm thanh của ${key}: ${error.message}` });
+            output.blocked = true;
+        }
+        resumeAudioButton.hidden = ![...state.remoteAudio.values()].some(item => item.blocked);
+    }
+
+    function attachRemoteAudio(key, track) {
+        const existing = state.remoteAudio.get(key);
+        if (existing?.track === track) return;
+        removeRemoteAudio(key);
+
+        // Keep audio connected independently of tiles, pinning and screen-share layout changes.
+        const element = document.createElement("audio");
+        element.autoplay = true;
+        element.srcObject = new MediaStream([track]);
+        const output = { track, element, blocked: false };
+        state.remoteAudio.set(key, output);
+        document.body.appendChild(element);
+        void playRemoteAudio(key, output);
+    }
+
+    function removeRemoteAudio(key) {
+        const output = state.remoteAudio.get(key);
+        if (!output) return;
+        state.remoteAudio.delete(key);
+        output.element.srcObject = null;
+        output.element.remove();
+        resumeAudioButton.hidden = ![...state.remoteAudio.values()].some(item => item.blocked);
     }
 
     function detachUnusedTiles(activeKeys) {
@@ -361,9 +399,7 @@
             })]);
         }
 
-        // The presenter keeps a camera tile beside the screen: their audio plays through it, so
-        // hiding it would silence them for the whole presentation. Every tile stays in the page
-        // for the same reason; the side column scrolls instead.
+        // Keep the presenter's camera beside the shared screen; the side column scrolls.
         for (const participant of participantsInOrder) {
             const participantKey = makePeerKey(participant.id);
             tiles.push([participantKey, createTile(participantKey, participant.displayName, participant.cameraStream || participant.stream || null, {
@@ -437,14 +473,7 @@
         }
 
         const stream = new MediaStream();
-        const audioTrack = await requestTrack("audio", {
-            audio: {
-                echoCancellation: true,
-                noiseSuppression: true,
-                autoGainControl: true
-            },
-            video: false
-        });
+        const audioTrack = await requestMicrophoneTrack();
         const wantCamera = state.config.cameraEnabled !== false;
         const videoTrack = wantCamera ? await requestCameraTrack() : null;
 
@@ -463,6 +492,7 @@
 
         state.localStream = stream;
         state.localAudioTrack = audioTrack;
+        watchMicrophoneTrack(audioTrack);
         state.localCameraTrack = videoTrack;
         state.micEnabled = !!audioTrack && wantMic;
         state.cameraEnabled = !!videoTrack && wantCamera;
@@ -474,6 +504,19 @@
             hasCamera: !!videoTrack
         });
         renderLayout();
+    }
+
+    function requestMicrophoneTrack() {
+        return requestTrack("audio", {
+            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+            video: false
+        });
+    }
+
+    function watchMicrophoneTrack(track) {
+        track?.addEventListener?.("ended", () => {
+            if (state.localAudioTrack === track) void setMicEnabled(false);
+        }, { once: true });
     }
 
     function requestCameraTrack() {
@@ -552,12 +595,13 @@
         const tracks = state.localStream?.getTracks() || [];
         for (const track of tracks) {
             const sender = peer.addTrack(track, state.localStream);
+            if (track.kind === "audio") peer._courseGuardMicrophoneSender = sender;
             if (track.kind === "video") peer._courseGuardCameraSender = sender;
         }
 
         if (shouldInitiateOffer(key)) {
-            if (!tracks.some(track => track.kind === "audio"))
-                peer.addTransceiver("audio", { direction: "recvonly" });
+            if (!peer._courseGuardMicrophoneSender)
+                peer._courseGuardMicrophoneSender = peer.addTransceiver("audio", { direction: "sendrecv" }).sender;
             if (!peer._courseGuardCameraSender)
                 peer._courseGuardCameraSender = peer.addTransceiver("video", { direction: "sendrecv", streams: [state.localStream] }).sender;
         }
@@ -583,7 +627,6 @@
         };
 
         peer.ontrack = (event) => {
-            const stream = event.streams[0] || new MediaStream([event.track]);
             const participant = state.participants.get(key) || {
                 id: key,
                 role: "remote",
@@ -591,19 +634,23 @@
                 cameraEnabled: true,
                 micEnabled: true
             };
-            const isScreenTrack = event.track.kind === "video" && isScreenTrackEvent(key, participant, stream);
-            if (isScreenTrack) {
-                participant.screenStream = stream;
-                if (isRemoteScreenOwner(key) || state.pendingScreenShareOwnerId === key) {
-                    state.screenStream = stream;
-                    state.currentScreenShareOwnerId = key;
-                    state.pendingScreenShareOwnerId = null;
-                    post("screen-share-track-ready", { userId: key });
-                    postState("screen-share-track-ready");
-                }
+            if (event.track.kind === "audio") {
+                attachRemoteAudio(key, event.track);
             } else {
-                participant.cameraStream = stream;
-                participant.stream = stream;
+                const stream = event.streams[0] || new MediaStream([event.track]);
+                if (isScreenTrackEvent(key, participant, stream)) {
+                    participant.screenStream = stream;
+                    if (isRemoteScreenOwner(key) || state.pendingScreenShareOwnerId === key) {
+                        state.screenStream = stream;
+                        state.currentScreenShareOwnerId = key;
+                        state.pendingScreenShareOwnerId = null;
+                        post("screen-share-track-ready", { userId: key });
+                        postState("screen-share-track-ready");
+                    }
+                } else {
+                    participant.cameraStream = stream;
+                    participant.stream = stream;
+                }
             }
             state.participants.set(key, participant);
 
@@ -853,6 +900,13 @@
                 }
 
                 await peer.setRemoteDescription(new RTCSessionDescription(row.payload));
+                if (!peer._courseGuardMicrophoneSender) {
+                    const microphone = peer.getTransceivers().find(item => item.receiver.track.kind === "audio");
+                    if (microphone) {
+                        microphone.direction = "sendrecv";
+                        peer._courseGuardMicrophoneSender = microphone.sender;
+                    }
+                }
                 if (!peer._courseGuardCameraSender) {
                     const camera = peer.getTransceivers?.().find(item => item.receiver.track.kind === "video");
                     if (camera) {
@@ -939,11 +993,41 @@
     }
 
     async function setMicEnabled(enabled, fromTeacher = false) {
-        state.micEnabled = !!enabled;
-        for (const track of state.localStream?.getAudioTracks() || []) {
-            track.enabled = state.micEnabled;
+        const stream = state.localStream;
+        if (!stream) return;
+
+        const request = ++state.micRequest;
+        let track = state.localAudioTrack;
+        if (track?.readyState === "ended") {
+            stream.removeTrack(track);
+            state.localAudioTrack = track = null;
         }
-        post("mic-state", { enabled: state.micEnabled, fromTeacher });
+        if (enabled && !track) {
+            track = await requestMicrophoneTrack();
+            if (state.localStream !== stream || state.micRequest !== request) {
+                track?.stop();
+                return;
+            }
+            if (track) {
+                stream.addTrack(track);
+                state.localAudioTrack = track;
+                watchMicrophoneTrack(track);
+            }
+        }
+
+        state.micEnabled = !!enabled && !!track;
+        if (track) {
+            track.enabled = state.micEnabled;
+            const replacements = [...state.peers.values()]
+                .map(peer => peer._courseGuardMicrophoneSender)
+                .filter(sender => sender && sender.track !== track)
+                .map(sender => sender.replaceTrack(track));
+            const results = await Promise.allSettled(replacements);
+            if (results.some(result => result.status === "rejected"))
+                post("log", { message: "Không kết nối được mic với một hoặc nhiều người trong lớp." });
+        }
+        if (state.localStream !== stream || state.micRequest !== request) return;
+        post("mic-state", { enabled: state.micEnabled, unavailable: !!enabled && !track, fromTeacher });
         await state.signaling?.send("media-state", { m: state.micEnabled ? 1 : 0, c: state.cameraEnabled ? 1 : 0 });
     }
 
@@ -1097,6 +1181,7 @@
             state.peers.delete(key);
         }
         state.pendingIceCandidates.delete(key);
+        removeRemoteAudio(key);
         if (removeParticipant) {
             state.participants.delete(key);
         } else {
@@ -1112,6 +1197,7 @@
     }
 
     async function cleanup(notify = true, markLeft = true) {
+        state.micRequest++;
         try {
             if (notify && state.signaling && state.config) {
                 await state.signaling.send("participant-leave", { n: state.config.displayName });
@@ -1187,6 +1273,11 @@
     }
 
     window.addEventListener("beforeunload", () => void cleanup(true, false));
+    resumeAudioButton.addEventListener("click", () => {
+        for (const [key, output] of state.remoteAudio) {
+            if (output.blocked) void playRemoteAudio(key, output);
+        }
+    });
 
     window.CourseGuardWebRtcClassroom = {
         start,
