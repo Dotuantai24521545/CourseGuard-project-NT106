@@ -60,6 +60,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
         private bool _hasActiveLiveStatus;
         private bool _hasAnnouncedClassroomOpen;
         private bool _isConfirmedToCloseClassroom;
+        private bool _isConfirmingClassroomEnd;
         private bool _isClosingClassroom;
         private bool _hasCompletedCloseTeardown;
         private int _activeStudentScreenShareSenderId;
@@ -661,6 +662,14 @@ namespace CourseGuard.Frontend.Forms.Teacher
             this.InvokeIfRequired(() =>
             {
                 string eventName = e.EventName.ToLowerInvariant();
+                if (eventName == "mic-state")
+                {
+                    _isMicOn = e.Payload.TryGetProperty("enabled", out var enabled) && enabled.ValueKind == System.Text.Json.JsonValueKind.True;
+                    UpdateClassroomPresentation();
+                    if (e.Payload.TryGetProperty("unavailable", out var unavailable) && unavailable.ValueKind == System.Text.Json.JsonValueKind.True)
+                        SetLiveStatus("Không mở được mic. Kiểm tra thiết bị và quyền microphone trên Windows.");
+                    return;
+                }
                 if (eventName == "local-media-state")
                 {
                     _isMicOn = e.Payload.TryGetProperty("mic", out var micValue) && micValue.ValueKind == System.Text.Json.JsonValueKind.True;
@@ -718,7 +727,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
                 {
                     string reason = e.Reason ?? "không rõ lỗi";
                     SafeAddEvent("WebRTC lỗi: " + reason);
-                    MetaTheme.ShowModernDialog($"WebRTC Error: {reason}", "Lỗi WebRTC");
+                    MetaTheme.ShowModernDialog(this, $"WebRTC Error: {reason}", "Lỗi WebRTC");
                 }
             });
         }
@@ -1266,11 +1275,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
         {
             if (_isWebRtcMediaActive && _webRtcHost != null && !_webRtcHost.IsDisposed)
             {
-                _isMicOn = !_isMicOn;
-                _btnMic.BackColor = _isMicOn ? AppColors.Warning : AppColors.AccentBlue;
-                UpdateClassroomPresentation();
-                await _webRtcHost.SetMicEnabledAsync(_isMicOn);
-                SafeAddEvent(_isMicOn ? "Đã bật mic WebRTC từ nút native." : "Đã tắt mic WebRTC từ nút native.");
+                await _webRtcHost.SetMicEnabledAsync(!_isMicOn);
                 return;
             }
 
@@ -1968,16 +1973,26 @@ namespace CourseGuard.Frontend.Forms.Teacher
 
         private async Task RequestEndClassCloseAsync()
         {
-            if (_isClosingClassroom || _hasCompletedCloseTeardown)
+            if (_isConfirmingClassroomEnd || _isClosingClassroom || _hasCompletedCloseTeardown)
             {
                 return;
             }
 
-            DialogResult result = MetaTheme.ShowModernDialog(
-                "Bạn có chắc chắn muốn kết thúc lớp học này không?",
-                "Kết thúc lớp",
-                MessageBoxButtons.YesNo,
-                MessageBoxIcon.Warning);
+            DialogResult result;
+            _isConfirmingClassroomEnd = true;
+            try
+            {
+                result = MetaTheme.ShowModernDialog(
+                    this,
+                    "Bạn có chắc chắn muốn kết thúc lớp học này không?",
+                    "Kết thúc lớp",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning);
+            }
+            finally
+            {
+                _isConfirmingClassroomEnd = false;
+            }
             if (result != DialogResult.Yes)
             {
                 return;
@@ -2067,7 +2082,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
             }
             catch (Exception ex)
             {
-                MetaTheme.ShowModernDialog("Không thể kết thúc lớp học: " + ex.Message, "Thông báo");
+                MetaTheme.ShowModernDialog(this, "Không thể kết thúc lớp học: " + ex.Message, "Thông báo");
                 return;
             }
             finally

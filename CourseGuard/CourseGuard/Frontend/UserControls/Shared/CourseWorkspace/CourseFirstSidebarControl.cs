@@ -141,7 +141,6 @@ public sealed class CourseFirstSidebarControl : UserControl
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             BackColor = Color.Transparent,
-            Dock = DockStyle.Top,
             FlowDirection = FlowDirection.TopDown,
             Margin = Padding.Empty,
             Padding = Padding.Empty,
@@ -166,6 +165,7 @@ public sealed class CourseFirstSidebarControl : UserControl
 
         _courseDropdownPanel = new CourseDropdownPanel
         {
+            AutoScroll = true,
             AutoSize = false,
             BackColor = Color.Transparent,
             BorderColor = AppColors.Border,
@@ -177,6 +177,7 @@ public sealed class CourseFirstSidebarControl : UserControl
             Visible = false,
             Width = SidebarWidth - 20
         };
+        _courseDropdownRows.Location = new Point(_courseDropdownPanel.Padding.Left, _courseDropdownPanel.Padding.Top);
         _courseDropdownPanel.Controls.Add(_courseDropdownRows);
 
         _selectedCourseHeading = CreateSectionHeading(string.Empty, sidebarText: true);
@@ -527,7 +528,10 @@ public sealed class CourseFirstSidebarControl : UserControl
             Control[] oldRows = _courseDropdownRows.Controls.Cast<Control>().ToArray();
             _courseDropdownRows.Controls.Clear();
             foreach (Control control in oldRows)
-                control.Dispose();
+            {
+                if (!ReferenceEquals(control, _emptyStateLabel))
+                    control.Dispose();
+            }
 
             _courseDropdownRows.Controls.Add(new Label
             {
@@ -674,7 +678,21 @@ public sealed class CourseFirstSidebarControl : UserControl
             + _courseDropdownPanel.Padding.Bottom;
         _courseDropdownPanel.Width = SidebarWidth - 20;
         _courseDropdownPanel.Height = Math.Min(220, desiredHeight);
-        _courseDropdownRows.Width = SidebarWidth - 42;
+        bool needsScroll = desiredHeight > _courseDropdownPanel.Height;
+        _courseDropdownPanel.AutoScrollMinSize = needsScroll ? new Size(0, desiredHeight) : Size.Empty;
+        int scrollbarWidth = needsScroll ? SystemInformation.VerticalScrollBarWidth : 0;
+        int rowWidth = _courseDropdownPanel.Width - _courseDropdownPanel.Padding.Horizontal - scrollbarWidth;
+        _courseDropdownRows.SuspendLayout();
+        try
+        {
+            foreach (Control row in _courseDropdownRows.Controls)
+                row.Width = rowWidth;
+            _courseDropdownRows.Width = rowWidth;
+        }
+        finally
+        {
+            _courseDropdownRows.ResumeLayout();
+        }
     }
 
     private void ApplyActiveStates()

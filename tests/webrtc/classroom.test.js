@@ -48,7 +48,7 @@ class FakeElement {
             add: (name) => classes.add(name),
             remove: (name) => classes.delete(name)
         };
-        if (this.tagName === "VIDEO") {
+        if (this.tagName === "VIDEO" || this.tagName === "AUDIO") {
             this.paused = true;
             this.autoplay = false;
             this._src = null;
@@ -84,11 +84,34 @@ class FakeElement {
 }
 
 function fakeDocument() {
-    const roots = { mediaCanvas: new FakeElement("div", true), mainStage: new FakeElement("div", true), filmstrip: new FakeElement("div", true) };
+    const roots = {
+        mediaCanvas: new FakeElement("div", true),
+        mainStage: new FakeElement("div", true),
+        filmstrip: new FakeElement("div", true),
+        resumeAudio: new FakeElement("button", true)
+    };
+    roots.resumeAudio.hidden = true;
+    const body = new FakeElement("body", true);
+    let allowAudio = true;
     const created = [];
     const doc = {
+        body,
+        setAudioAllowed: (value) => { allowAudio = value; },
         getElementById: (id) => roots[id] || null,
-        createElement: (tag) => { const element = new FakeElement(tag); created.push(element); return element; },
+        createElement: (tag) => {
+            const element = new FakeElement(tag);
+            if (tag === "audio") {
+                element.play = () => {
+                    if (!allowAudio) {
+                        element.paused = true;
+                        return Promise.reject(new Error("Playback requires a click"));
+                    }
+                    return FakeElement.prototype.play.call(element);
+                };
+            }
+            created.push(element);
+            return element;
+        },
         roots,
         tile: (key) => [...created].reverse().find((e) => e.tagName === "ARTICLE" && e.dataset.peerId === key) || null
     };
@@ -115,7 +138,13 @@ class FakePeer {
     // Like Chrome: description and candidate operations run one after another per connection.
     op(fn) { const r = this.chain.then(fn); this.chain = r.catch(() => { }); return r; }
     addTrack(track) { this.sentKinds.push(track.kind); return { track, async replaceTrack(next) { this.track = next; } }; }
-    addTransceiver(kind, init) { this.transceivers.push({ kind, direction: init?.direction || "sendrecv" }); return {}; }
+    addTransceiver(kind, init) {
+        const sender = { track: null, async replaceTrack(next) { this.track = next; } };
+        const transceiver = { kind, direction: init?.direction || "sendrecv", sender, receiver: { track: { kind } } };
+        this.transceivers.push(transceiver);
+        return transceiver;
+    }
+    getTransceivers() { return this.transceivers; }
     setRemoteDescription(desc) { return this.op(() => this._srd(desc)); }
     async _srd(desc) {
         await delay(15);
@@ -265,7 +294,7 @@ async function teacherOfferKinds(devices) {
 async function teacherWithoutMicrophoneStillReceivesAudio() {
     const { peer, offered } = await teacherOfferKinds(["video"]);
     check(!!peer && offered.has("audio") && offered.has("video")
-        && peer.transceivers.some((t) => t.kind === "audio" && t.direction === "recvonly")
+        && peer.transceivers.some((t) => t.kind === "audio" && t.direction === "sendrecv")
         && !peer.transceivers.some((t) => t.kind === "video"),
         "classroom: a teacher without a microphone still offers an audio section to receive the student",
         `offered=${[...offered].join(",") || "none"}`);
@@ -293,6 +322,63 @@ const camera = [{ id: "cam", kind: "video", stream: "teacher-camera" }, { id: "m
 const screen = { id: "scr", kind: "video", stream: "teacher-screen-1" };
 const playing = (tile) => !!tile && tile.isConnected && !tile.querySelector("video").paused;
 const shownIn = (page, tile) => tile?.parentElement === page.document.roots.mainStage ? "stage" : tile?.parentElement === page.document.roots.filmstrip ? "strip" : "none";
+
+async function remoteAudioSurvivesLayoutAndRecoversAfterBlockedPlayback() {
+    const page = await loadClassroom("student", ["audio", "video"]);
+    page.document.setAudioAllowed(false);
+    page.deliver(fromTeacher("offer", { type: "offer", sdp: "o1", tracks: camera }));
+    await delay(100);
+
+    const retry = page.document.roots.resumeAudio;
+    const audio = page.document.body.querySelector("audio");
+    const video = page.document.tile("1")?.querySelector("video");
+    check(audio?.srcObject.getAudioTracks().length === 1 && audio.paused && !retry.hidden && video?.muted,
+        "classroom: a student gets a separate audio output and can retry blocked playback");
+
+    page.document.setAudioAllowed(true);
+    retry.click();
+    await delay(5);
+    page.api.togglePin("2");
+    check(!audio?.paused && audio?.isConnected && retry.hidden && page.document.body.querySelector("audio") === audio,
+        "classroom: retry plays the same audio output and pinning does not detach it");
+
+    page.deliver({
+        ...fromStudent("offer", { type: "offer", sdp: "student-offer",
+            tracks: [{ id: "student-mic", kind: "audio", stream: "student-media" }] }),
+        sender_id: "0"
+    });
+    await delay(100);
+    const outputs = page.document.body.children.filter(element => element.tagName === "AUDIO");
+    check(outputs.length === 2 && outputs.every(output => !output.paused)
+        && outputs.some(output => output.srcObject.getAudioTracks()[0].id === "student-mic"),
+        "classroom: a student can receive the teacher and a second student at the same time");
+
+    await page.api.cleanup();
+    check(outputs.every(output => !output.isConnected && !output.srcObject) && retry.hidden,
+        "classroom: leaving releases the audio output");
+}
+
+async function microphoneCanBeRecoveredWhileConnected() {
+    const devices = ["video"];
+    const page = await loadClassroom("teacher", devices);
+    page.deliver(fromStudent("participant-join", { n: "S", r: "student", c: 1, m: 1 }));
+    await delay(100);
+    const sender = page.peers[0]?.transceivers.find(item => item.kind === "audio")?.sender;
+    await page.api.setMicEnabled(true);
+    const missing = page.events.filter(event => event.event === "mic-state").at(-1);
+    check(missing?.enabled === false && missing.unavailable === true && sender?.track === null,
+        "classroom: the mic stays off when the device cannot be opened");
+
+    devices.push("audio");
+    await page.api.setMicEnabled(true);
+    const recovered = page.events.filter(event => event.event === "mic-state").at(-1);
+    check(recovered?.enabled === true && sender?.track?.kind === "audio" && sender.track.enabled,
+        "classroom: a newly available mic is attached to the existing peer");
+
+    await page.api.setMicEnabled(false);
+    check(sender?.track?.enabled === false,
+        "classroom: muting stops sending microphone audio");
+}
 
 async function screenShareRoundTripKeepsTeacherLive() {
     const page = await loadClassroom("student", ["audio", "video"]);
@@ -504,6 +590,8 @@ async function tilesShowRoleLabels() {
     await teacherWithoutMicrophoneStillReceivesAudio();
     await teacherWithoutDevicesStillReceivesBoth();
     await studentAddsNoExtraTransceivers();
+    await remoteAudioSurvivesLayoutAndRecoversAfterBlockedPlayback();
+    await microphoneCanBeRecoveredWhileConnected();
     await screenShareRoundTripKeepsTeacherLive();
     await screenOfTeacherWithoutDevicesIsShownAsScreen();
     await joinWithMicAndCameraOff();
