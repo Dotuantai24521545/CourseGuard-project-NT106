@@ -150,7 +150,7 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
                 Margin = new Padding(0, 0, 0, 2)
             };
 
-            string tooltip = _message.SentAt.ToString("HH:mm dd/MM/yyyy");
+            string tooltip = _message.SentAt.ToLocalTime().ToString("HH:mm dd/MM/yyyy");
             _timeToolTip.SetToolTip(this, tooltip);
             _timeToolTip.SetToolTip(stack, tooltip);
             _timeToolTip.SetToolTip(nameLabel, tooltip);
@@ -273,7 +273,7 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
                 AutoSize = false,
                 Width = bubbleWidth,
                 Height = 16,
-                Text = _message.SentAt.ToString("HH:mm"),
+                Text = _message.SentAt.ToLocalTime().ToString("HH:mm"),
                 TextAlign = _isMine ? ContentAlignment.MiddleRight : ContentAlignment.MiddleLeft,
                 Font = AppFonts.Caption,
                 ForeColor = AppColors.TextMuted,

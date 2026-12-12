@@ -228,7 +228,7 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
                 card.FooterHost.Controls.Add(closeButton);
             }
 
-            string tooltip = $"{_message.SentAt:HH:mm dd/MM/yyyy}";
+            string tooltip = $"{_message.SentAt.ToLocalTime():HH:mm dd/MM/yyyy}";
             _toolTip.SetToolTip(this, tooltip);
             _toolTip.SetToolTip(nameLabel, tooltip);
             _toolTip.SetToolTip(card, tooltip);
