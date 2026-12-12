@@ -47,6 +47,25 @@ internal static class AiServiceTests
                 using var client = CreateClient(HttpStatusCode.OK, Envelope("[{}]"));
                 await MustReject(() => new AiQuestionGeneratorService(client).GenerateQuestionsAsync("TCP", 1, 0, 0));
             });
+            TestRunner.Run("AI question generation accepts the requested structured set", async () =>
+            {
+                using var client = CreateClient(HttpStatusCode.OK, QuestionEnvelope(Question("TCP là gì?", "EASY"), Question("Khi nào cần TCP?", "MEDIUM")));
+                var questions = await new AiQuestionGeneratorService(client).GenerateQuestionsAsync("TCP", 1, 1, 0);
+                if (questions.Count != 2 || questions[1].Level != "MEDIUM" || questions[0].CorrectOption != "A")
+                    throw new InvalidOperationException("The structured result was not preserved.");
+            });
+            TestRunner.Run("AI question generation rejects an incorrect difficulty count", async () =>
+            {
+                using var client = CreateClient(HttpStatusCode.OK, QuestionEnvelope(Question("TCP là gì?", "EASY")));
+                await MustReject(() => new AiQuestionGeneratorService(client).GenerateQuestionsAsync("TCP", 0, 1, 0));
+            });
+            TestRunner.Run("AI question generation rejects repeated options and questions", async () =>
+            {
+                using var repeatedOption = CreateClient(HttpStatusCode.OK, QuestionEnvelope(Question("TCP là gì?", "EASY", "TCP")));
+                await MustReject(() => new AiQuestionGeneratorService(repeatedOption).GenerateQuestionsAsync("TCP", 1, 0, 0));
+                using var repeatedQuestion = CreateClient(HttpStatusCode.OK, QuestionEnvelope(Question("TCP là gì?", "EASY"), Question("TCP là gì?", "EASY")));
+                await MustReject(() => new AiQuestionGeneratorService(repeatedQuestion).GenerateQuestionsAsync("TCP", 2, 0, 0));
+            });
         }
         finally { Environment.SetEnvironmentVariable("OPENROUTER_API_KEY", originalKey); }
     }
@@ -60,6 +79,15 @@ internal static class AiServiceTests
 
     private static string Envelope(string content) =>
         JsonSerializer.Serialize(new { choices = new[] { new { message = new { content } } } });
+
+    private static string QuestionEnvelope(params AiGeneratedQuestion[] questions) =>
+        Envelope(JsonSerializer.Serialize(new { questions }));
+
+    private static AiGeneratedQuestion Question(string text, string level, string optionB = "UDP") => new()
+    {
+        Content = text, Level = level, OptionA = "TCP", OptionB = optionB, OptionC = "ARP", OptionD = "ICMP",
+        CorrectOption = "A", Explanation = "TCP cung cấp cơ chế truyền tin cậy theo thứ tự."
+    };
 
     private static HttpClient CreateClient(HttpStatusCode status, string body) => new(new ResponseHandler(status, body));
 

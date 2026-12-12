@@ -12,7 +12,7 @@ Server tái sử dụng các lớp nghiệp vụ/dữ liệu đang có bằng li
 
 ## Cấu hình và chạy
 
-Server dùng `.env` cạnh project `CourseGuard.Server`. Biến bắt buộc: `COURSEGUARD_DB_CONNECTION`, `SMTP_HOST`, `SMTP_USER`, `SMTP_PASS`. SMTP mặc định 587/STARTTLS; Gmail cần mật khẩu ứng dụng. `SMTP_FROM_EMAIL` và `SMTP_FROM_NAME` là người gửi. AI dùng `OPENROUTER_API_KEY`, tùy chọn `OPENROUTER_MODEL`.
+Server dùng `.env` cạnh project `CourseGuard.Server`. Biến bắt buộc: `COURSEGUARD_DB_CONNECTION`, `SMTP_HOST`, `SMTP_USER`, `SMTP_PASS`. SMTP mặc định 587/STARTTLS; Gmail cần mật khẩu ứng dụng. `SMTP_FROM_EMAIL` và `SMTP_FROM_NAME` là người gửi. AI dùng `OPENROUTER_API_KEY`. Tính năng tạo câu hỏi ưu tiên Gemma 4 31B miễn phí và có Gemma 4 26B A4B miễn phí dự phòng. Có thể đặt `OPENROUTER_QUESTION_MODEL` thành một model hỗ trợ chế độ JSON, ví dụ `google/gemini-2.5-flash-lite` nếu tài khoản có tín dụng. Các tính năng AI khác dùng `OPENROUTER_MODEL`.
 
 Client dùng `COURSEGUARD_API_URL`, ví dụ local `http://127.0.0.1:5080`. Kết nối ngoài localhost phải dùng HTTPS. Không dùng lại file client cũ chứa kết nối database.
 

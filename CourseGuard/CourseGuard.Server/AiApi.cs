@@ -1,13 +1,45 @@
+using System.Net;
+using System.Text.Json;
 using CourseGuard.Backend.Services;
 internal static class AiApi
 {
     public static void MapAi(this RouteGroupBuilder api)
     {
         var group=api.MapGroup("/ai").RequireRateLimiting("ai");
-        group.MapPost("/questions", async (Questions r) =>
+        group.MapPost("/questions", async (Questions r, CancellationToken ct) =>
         {
-            if (!Text(r.TopicContent) || r.EasyCount<0 || r.MediumCount<0 || r.HardCount<0 || (long)r.EasyCount+r.MediumCount+r.HardCount is <1 or >30) return Results.BadRequest();
-            return Results.Ok(await new AiQuestionGeneratorService().GenerateQuestionsAsync(r.TopicContent,r.EasyCount,r.MediumCount,r.HardCount));
+            try
+            {
+                return Results.Ok(await new AiQuestionGeneratorService()
+                    .GenerateQuestionsAsync(r.TopicContent, r.EasyCount, r.MediumCount, r.HardCount, ct));
+            }
+            catch (ArgumentException ex)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
+            catch (TimeoutException ex)
+            {
+                return Results.Json(new { error = ex.Message }, statusCode: 504);
+            }
+            catch (HttpRequestException ex)
+            {
+                var error = ex.StatusCode switch
+                {
+                    HttpStatusCode.TooManyRequests => "OpenRouter đang giới hạn lượt tạo câu hỏi. Hãy thử lại sau.",
+                    HttpStatusCode.PaymentRequired => "Model đang chọn yêu cầu tín dụng OpenRouter.",
+                    HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => "Máy chủ chưa có quyền gọi model trên OpenRouter.",
+                    _ => "OpenRouter chưa thể tạo câu hỏi. Hãy thử lại sau hoặc kiểm tra cấu hình model trên máy chủ."
+                };
+                return Results.Json(new { error }, statusCode: 502);
+            }
+            catch (JsonException)
+            {
+                return Results.Json(new { error = "AI trả về dữ liệu câu hỏi không hợp lệ. Vui lòng thử lại." }, statusCode: 502);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return Results.Json(new { error = ex.Message }, statusCode: 502);
+            }
         }).RequireAuthorization(p=>p.RequireRole("TEACHER","ADMIN"));
         group.MapPost("/grade", async (Grade r) =>
         {
