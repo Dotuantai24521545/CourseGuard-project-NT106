@@ -130,6 +130,8 @@ class FakePeer {
         this.connectionState = "new";
         this.added = 0;
         this.sentKinds = [];
+        this.senders = new Map();
+        this.iceRestarts = 0;
         this.transceivers = [];
         this.receivedTrackIds = new Set();
         this.remoteStreams = new Map();
@@ -137,7 +139,22 @@ class FakePeer {
     }
     // Like Chrome: description and candidate operations run one after another per connection.
     op(fn) { const r = this.chain.then(fn); this.chain = r.catch(() => { }); return r; }
-    addTrack(track) { this.sentKinds.push(track.kind); return { track, async replaceTrack(next) { this.track = next; } }; }
+    addTrack(track) {
+        this.sentKinds.push(track.kind);
+        const sender = {
+            track,
+            async replaceTrack(next) { this.track = next; },
+            getParameters() { return { encodings: [{}] }; },
+            async setParameters(parameters) { this.parameters = parameters; }
+        };
+        this.senders.set(track.kind, sender);
+        return sender;
+    }
+    restartIce() { this.iceRestarts++; }
+    changeConnectionState(value) {
+        this.connectionState = value;
+        this.onconnectionstatechange?.();
+    }
     addTransceiver(kind, init) {
         const sender = { track: null, async replaceTrack(next) { this.track = next; } };
         const transceiver = { kind, direction: init?.direction || "sendrecv", sender, receiver: { track: { kind } } };
@@ -148,6 +165,7 @@ class FakePeer {
     setRemoteDescription(desc) { return this.op(() => this._srd(desc)); }
     async _srd(desc) {
         await delay(15);
+        if (desc.sdp === "unusable-sdp") throw new Error("Test: remote description failed");
         this.remoteDescription = desc;
         this.signalingState = desc.type === "offer" ? "have-remote-offer" : "stable";
         // A description may list the sender's tracks ({ id, kind, stream }); like the browser,
@@ -190,6 +208,7 @@ async function loadClassroom(role, devices, extraConfig = {}) {
     const peers = [];
     const sent = [];
     const localTracks = [];
+    const requestedMedia = [];
     let handler = null;
     const document = fakeDocument();
     class FakeSignaling {
@@ -197,7 +216,7 @@ async function loadClassroom(role, devices, extraConfig = {}) {
         onReconnected() { }
         onTerminated() { }
         async start() { }
-        async send(type, payload) { sent.push({ type, payload }); }
+        async send(type, payload, receiverId) { sent.push({ type, payload, receiverId }); }
         async stop() { }
     }
     const sandbox = {
@@ -206,6 +225,7 @@ async function loadClassroom(role, devices, extraConfig = {}) {
         navigator: {
             mediaDevices: {
                 getUserMedia: async (constraints) => {
+                    requestedMedia.push(constraints);
                     const kind = constraints.audio ? "audio" : "video";
                     if (!devices.includes(kind)) throw new Error("Requested device not found");
                     const track = { kind, enabled: true, readyState: "live", stop() { this.readyState = "ended"; } };
@@ -248,10 +268,11 @@ async function loadClassroom(role, devices, extraConfig = {}) {
         peers,
         sent,
         localTracks,
+        requestedMedia,
         document,
         api: sandbox.CourseGuardWebRtcClassroom,
         deliver: (row) => handler(row),
-        errors: () => events.filter((e) => e.event === "error" || e.state === "failed")
+        errors: () => events.filter(e => e.event === "error" || (e.type === "webrtc-state" && e.state === "failed"))
     };
 }
 
@@ -477,6 +498,56 @@ async function twoStudentsChooseSingleOfferer() {
         "classroom: two students can negotiate a connection with one offerer", "");
 }
 
+const groupStudent = (id, type, payload) => ({ ...fromStudent(type, payload), sender_id: String(id), sender_name: `Sinh viên ${id}` });
+const presence = (id, camera) => groupStudent(id, "participant-join", { n: `Sinh viên ${id}`, c: camera ? 1 : 0, m: 1 });
+
+async function fourPeopleOpenGalleryAndPreserveCameraState() {
+    const page = await loadClassroom("student", ["audio", "video"]);
+    await page.deliver(fromTeacher("offer", { type: "offer", sdp: "teacher", tracks: camera }));
+    await Promise.all([page.deliver(presence(3, false)), page.deliver(presence(4, true))]);
+    const stage = page.document.roots.mainStage;
+    check(stage.dataset.columns === "2" && stage.children.length === 4 && page.document.roots.filmstrip.children.length === 0,
+        "classroom: all four participants appear in a two-column gallery");
+    await page.deliver(groupStudent(3, "answer", { type: "answer", sdp: "student" }));
+    await page.deliver(groupStudent(3, "ice-candidate", { candidate: "network-candidate" }));
+    check(page.document.tile("3").classList.contains("camera-off") && page.document.tile("4").classList.contains("video-waiting"),
+        "classroom: a camera stays marked off through signaling and a missing stream shows a placeholder");
+    await Promise.all([page.deliver(presence(4, true)), page.deliver(presence(4, true))]);
+    check(page.sent.filter(row => row.type === "participant-join" && row.receiverId === "4").length === 1,
+        "classroom: repeated presence only sends one targeted acknowledgement");
+    await page.deliver(presence(5, true));
+    await page.deliver(presence(6, false));
+    check(stage.dataset.columns === "3" && stage.children.length === 6,
+        "classroom: all six tiles fit the gallery without hiding participants");
+    await page.api.cleanup();
+}
+
+async function fourthPeerFailureDoesNotResetClassroom() {
+    const page = await loadClassroom("teacher", ["audio", "video"]);
+    await Promise.all([page.deliver(presence(2, true)), page.deliver(presence(3, true)), page.deliver(presence(4, true))]);
+    await page.deliver(groupStudent(2, "answer", { type: "answer", sdp: "answer-two", tracks: [
+        { id: "two-camera", kind: "video", stream: "two-video" }
+    ] }));
+    await page.deliver(groupStudent(4, "answer", { type: "answer", sdp: "unusable-sdp" }));
+    page.peers[0].changeConnectionState("connected");
+    page.peers[2].changeConnectionState("failed");
+    page.peers[2].changeConnectionState("failed");
+    const otherVideo = page.document.tile("2").querySelector("video").srcObject;
+    check(page.errors().length === 0 && page.document.roots.mainStage.children.length === 4
+        && !!otherVideo,
+        "classroom: a fourth peer's signaling error leaves the working class and all tiles in place",
+        `errors=${page.errors().map(e => e.reason).join("|")}, tiles=${page.document.roots.mainStage.children.length}, video=${!!otherVideo}`);
+    check(page.peers[2].iceRestarts === 1 && page.document.tile("4").classList.contains("video-interrupted"),
+        "classroom: a failed peer retries ICE once and shows which tile lost video");
+    page.peers[2].changeConnectionState("connected");
+    const cameraRequest = page.requestedMedia.find(item => item.video)?.video;
+    check(!page.document.tile("4").classList.contains("video-interrupted")
+        && cameraRequest?.width.ideal === 640 && cameraRequest?.frameRate.ideal === 15
+        && page.peers[0].senders.get("video").parameters?.encodings[0].maxBitrate === 450_000,
+        "classroom: the tile recovers and outgoing camera traffic is capped");
+    await page.api.cleanup();
+}
+
 async function studentRaisesHand() {
     const page = await loadClassroom("student", ["audio", "video"]);
     if (typeof page.api.setHandRaised !== "function") {
@@ -598,6 +669,8 @@ async function tilesShowRoleLabels() {
     await joinWithDefaultsTurnsDevicesOn();
     await cameraToggleReleasesAndReacquiresDevice();
     await twoStudentsChooseSingleOfferer();
+    await fourPeopleOpenGalleryAndPreserveCameraState();
+    await fourthPeerFailureDoesNotResetClassroom();
     await studentRaisesHand();
     await teacherSeesRaisedHand();
     await studentSeesTeacherPinnedAndCanUnpin();
