@@ -34,11 +34,13 @@
         config: null,
         signaling: null,
         started: false,
+        starting: false,
         joinedAt: new Date().toISOString(),
         localStream: null,
         localCameraTrack: null,
         localAudioTrack: null,
         micRequest: 0,
+        mediaGeneration: 0,
         screenTrack: null,
         screenStream: null,
         micEnabled: true,
@@ -51,6 +53,7 @@
         makingOffers: new Set(),
         pendingIceCandidates: new Map(),
         signalChains: new Map(),
+        remoteConnections: new Map(),
         announcedPeerIds: new Set(),
         presenceTimers: [],
         currentScreenShareOwnerId: null,
@@ -438,13 +441,14 @@
     }
 
     async function start() {
-        if (state.started) return;
+        if (state.started || state.starting) return;
+        state.starting = true;
 
         try {
             state.config = getConfig();
             state.joinedAt = new Date().toISOString();
             postState("requesting-device");
-            await startLocalMedia();
+            if (!await startLocalMedia()) return;
             postState("media-ready");
 
             if (state.config.relayWsUrl && window.CourseGuardRelaySignaling) {
@@ -459,7 +463,11 @@
             state.signaling.onSignal(handleSignal);
             // Relay signaling only: after a network blip the server may have told peers we left.
             state.signaling.onReconnected?.(() => {
-                if (state.started) announcePresence();
+                if (!state.started) return;
+                state.remoteConnections.clear();
+                for (const key of state.peers.keys()) closePeer(key, false);
+                for (const participant of state.participants.values()) participant.hasAnnouncedPresence = false;
+                announcePresence();
             });
             state.signaling.onTerminated?.(async ({ code, reason }) => {
                 if (code === 4001) {
@@ -470,7 +478,13 @@
                 reportError(new Error(reason), "Mất kết nối máy chủ lớp học.");
                 await cleanup(false, false);
             });
-            await state.signaling.start();
+            const signaling = state.signaling;
+            const generation = state.mediaGeneration;
+            await signaling.start();
+            if (generation !== state.mediaGeneration) {
+                await signaling.stop();
+                return;
+            }
 
             state.started = true;
             announcePresence();
@@ -480,6 +494,8 @@
         } catch (error) {
             reportError(error, "Không thể khởi tạo WebRTC.");
             await cleanup(false, false);
+        } finally {
+            state.starting = false;
         }
     }
 
@@ -488,13 +504,21 @@
             throw new Error("WebView2 hiện tại không hỗ trợ getUserMedia. Hãy cập nhật Microsoft Edge WebView2 Runtime.");
         }
 
+        const generation = ++state.mediaGeneration;
         const stream = new MediaStream();
         const audioTrack = await requestMicrophoneTrack();
+        if (generation !== state.mediaGeneration) {
+            audioTrack?.stop();
+            return false;
+        }
+        if (audioTrack) stream.addTrack(audioTrack);
+        state.localStream = stream;
         const wantCamera = state.config.cameraEnabled !== false;
         const videoTrack = wantCamera ? await requestCameraTrack() : null;
-
-
-        if (audioTrack) stream.addTrack(audioTrack);
+        if (generation !== state.mediaGeneration) {
+            videoTrack?.stop();
+            return false;
+        }
         if (videoTrack) stream.addTrack(videoTrack);
         if (stream.getTracks().length === 0) {
             post("media-warning", { kind: "system", reason: "Không tìm thấy thiết bị thu âm/hình khả dụng. Kết nối chế độ chỉ nghe/xem." });
@@ -520,6 +544,7 @@
             hasCamera: !!videoTrack
         });
         renderLayout();
+        return true;
     }
 
     function requestMicrophoneTrack() {
@@ -690,10 +715,30 @@
             } else if (status === "failed" || status === "disconnected") {
                 watchPeerConnection(key, peer, OFFER_RETRY_MS);
             }
+            if (status === "connected" || status === "failed") void reportPeerStats(key, peer, status);
             renderLayout();
         };
 
         return peer;
+    }
+
+    async function reportPeerStats(key, peer, status) {
+        if (!peer.getStats) return;
+        try {
+            const stats = await peer.getStats();
+            if (state.peers.get(key) !== peer) return;
+            const rows = [...stats.values()];
+            const transport = rows.find(row => row.selectedCandidatePairId);
+            const pair = transport && stats.get(transport.selectedCandidatePairId);
+            const local = pair && stats.get(pair.localCandidateId);
+            const remote = pair && stats.get(pair.remoteCandidateId);
+            const video = rows.filter(row => row.type === "inbound-rtp" && row.kind === "video");
+            const bytes = video.reduce((sum, row) => sum + (row.bytesReceived || 0), 0);
+            const frames = video.reduce((sum, row) => sum + (row.framesDecoded || 0), 0);
+            post("log", { message: `WebRTC peer=${key} state=${status} route=${local?.candidateType || "none"}/${remote?.candidateType || "none"} videoBytes=${bytes} decodedFrames=${frames}` });
+        } catch {
+            // The browser can reject getStats while a connection is closing.
+        }
     }
 
     function watchPeerConnection(key, peer, timeout) {
@@ -916,6 +961,18 @@
             const senderId = String(row.sender_id);
             if (!state.config || senderId === state.config.userId) return;
 
+            const epoch = row.connection_epoch;
+            if (Number.isSafeInteger(epoch) && epoch > 0) {
+                const previous = state.remoteConnections.get(senderId);
+                if (previous && (epoch < previous.epoch || (epoch === previous.epoch && previous.left))) return;
+                if (previous && epoch > previous.epoch && type !== "participant-leave") {
+                    closePeer(senderId, false);
+                    const participant = state.participants.get(senderId);
+                    if (participant) participant.hasAnnouncedPresence = false;
+                }
+                state.remoteConnections.set(senderId, { epoch, left: type === "participant-leave" });
+            }
+
             if (type === "participant-join") {
                 await handleParticipantJoin(row);
                 return;
@@ -1091,6 +1148,11 @@
 
         if (isNewParticipant) {
             await state.signaling?.send("participant-join", compactParticipantPayload(), participant.id);
+            if (isTeacher() && state.screenSharing && state.screenTrack && state.screenStream) {
+                await state.signaling?.send("screen-share-state", {
+                    sharing: true, ownerId: state.config.userId, streamId: state.screenStream.id
+                }, participant.id);
+            }
         }
         if (shouldSendOffer(participant.id)) {
             await makeOffer(participant.id);
@@ -1315,6 +1377,7 @@
             const participant = state.participants.get(key);
             if (participant) {
                 participant.stream = null;
+                participant.connectionState = null;
                 participant.cameraStream = null;
                 participant.screenStream = null;
             }
@@ -1325,6 +1388,11 @@
 
     async function cleanup(notify = true, markLeft = true) {
         state.micRequest++;
+        state.mediaGeneration++;
+        state.cameraRequest = (state.cameraRequest || 0) + 1;
+        const stream = state.localStream;
+        state.localStream = null;
+        for (const track of stream?.getTracks() || []) track.stop();
         try {
             if (notify && state.signaling && state.config) {
                 await state.signaling.send("participant-leave", { n: state.config.displayName });
@@ -1343,15 +1411,12 @@
             closePeer(key, true);
         }
 
-        for (const track of state.localStream?.getTracks() || []) {
-            track.stop();
-        }
-        state.localStream = null;
         state.localCameraTrack = null;
         state.localAudioTrack = null;
         state.screenTrack = null;
         state.screenStream = null;
         state.participants.clear();
+        state.remoteConnections.clear();
         state.peers.clear();
         state.announcedPeerIds.clear();
         for (const timer of state.presenceTimers) {

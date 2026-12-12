@@ -94,6 +94,8 @@
             if (this.manuallyStopped) {
                 return;
             }
+            // A reconnect builds fresh peer connections and announces presence again.
+            if (["offer", "answer", "ice-candidate", "participant-join", "participant-leave"].includes(type)) return;
             this.pendingMessages.push(message);
             // While a reconnect is scheduled, queue only: a second parallel connect would open a duplicate socket.
             if (this.reconnectAttempts === 0 && (!this.socket || this.socket.readyState === WebSocket.CLOSED)) {
@@ -135,7 +137,7 @@
                 };
 
                 socket.onmessage = (event) => {
-                    void this.#handleMessage(event.data);
+                    if (this.socket === socket) void this.#handleMessage(socket, event.data);
                 };
 
                 socket.onerror = () => {
@@ -264,9 +266,9 @@
             }
         }
 
-        async #handleMessage(data) {
+        async #handleMessage(socket, data) {
             const text = await this.#readMessageText(data);
-            if (!text) {
+            if (!text || this.socket !== socket || this.manuallyStopped) {
                 return;
             }
 

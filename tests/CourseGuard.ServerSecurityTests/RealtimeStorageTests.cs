@@ -55,7 +55,8 @@ static class RealtimeStorageTests
         var roster = new ClassroomRoster<string>();
         Guid teacher = Guid.NewGuid(), studentA = Guid.NewGuid(), studentB = Guid.NewGuid(), other = Guid.NewGuid();
         check(roster.Add(teacher, 1, 10, "teacher", 32).Accepted, "classroom: teacher joins");
-        check(roster.Add(studentA, 2, 10, "student-a1", 32).Replaced.Count == 0, "classroom: first student connection replaces nothing");
+        var firstStudent = roster.Add(studentA, 2, 10, "student-a1", 32);
+        check(firstStudent.Replaced.Count == 0, "classroom: first student connection replaces nothing");
         roster.Add(other, 9, 99, "other-room", 32);
 
         check(roster.Targets(teacher, 10, null).SequenceEqual(new[] { "student-a1" }), "classroom: broadcast stays in the session and skips the sender");
@@ -64,6 +65,8 @@ static class RealtimeStorageTests
 
         var reconnect = roster.Add(studentB, 2, 10, "student-a2", 32);
         check(reconnect.Accepted && reconnect.Replaced.SequenceEqual(new[] { "student-a1" }), "classroom: reconnect replaces the old socket of the same user");
+        check(firstStudent.Epoch > 0 && reconnect.Epoch > firstStudent.Epoch,
+            "classroom: replacement has a newer connection epoch for identifying delayed signals");
         check(roster.Targets(teacher, 10, null).SequenceEqual(new[] { "student-a2" }), "classroom: signals are not delivered twice after reconnect");
         check(!roster.Remove(studentA), "classroom: closing the replaced socket does not announce a leave");
         check(roster.Remove(studentB), "classroom: closing the last socket of a user announces the leave");

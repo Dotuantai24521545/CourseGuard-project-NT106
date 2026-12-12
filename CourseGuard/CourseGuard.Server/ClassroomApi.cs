@@ -162,6 +162,7 @@ internal sealed class ClassroomApi(TimeProvider? clock = null)
                 if(role!="teacher"&&ClassroomSignalRules.IsTeacherOnly(type))continue;
                 if(type=="participant-leave")self.SentLeave=true;
                 Stamp(row,user,role,account.FullName,session);
+                row["connection_epoch"]=channel==WebRtcChannel?JsonValue.Create(added.Epoch):null;
                 int? target=int.TryParse(row["receiver_id"]?.ToString(),out var receiver)?receiver:null;
                 if(target is null&&!string.IsNullOrEmpty(row["receiver_id"]?.ToString()))continue;
                 Forward(roster.Targets(key,session,target),Encoding.UTF8.GetBytes(row.ToJsonString()));
@@ -179,6 +180,7 @@ internal sealed class ClassroomApi(TimeProvider? clock = null)
                 var leave=new JsonObject{["id"]=Guid.NewGuid().ToString("N"),["signal_type"]="participant-leave",["receiver_id"]=null,
                     ["payload"]=new JsonObject{["n"]=account.FullName,["reason"]="disconnected"},["created_at"]=DateTimeOffset.UtcNow.ToString("O")};
                 Stamp(leave,user,role,account.FullName,session);
+                leave["connection_epoch"]=added.Epoch;
                 Forward(roster.InSession(session),Encoding.UTF8.GetBytes(leave.ToJsonString()));
             }
             // A graceful close (replaced/room closed) lets the sender finish its close frame; otherwise stop it now.
