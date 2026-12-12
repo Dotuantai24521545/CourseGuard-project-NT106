@@ -64,7 +64,7 @@ namespace CourseGuard.Frontend.Forms.Admin
                 Subtitle = string.Empty,
                 UseStudentTopbar = true
             };
-            _topbar.ThemeToggled += (_, _) => ReloadCurrentPage();
+            _topbar.ThemeToggled += (_, _) => _sidebar.Invalidate(true);
             _topbar.LogoutRequested += (_, _) => Sidebar_NavItemClicked(this, "Logout");
 
             // mainboard (from Designer) fills remaining space under topbar
@@ -157,6 +157,14 @@ namespace CourseGuard.Frontend.Forms.Admin
                 _topbar.PageTitle = targetPage;
                 LoadUI(_nav[targetPage]());
             }
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData != Keys.F5) return base.ProcessCmdKey(ref msg, keyData);
+
+            ReloadCurrentPage();
+            return true;
         }
 
         private void ReloadCurrentPage()

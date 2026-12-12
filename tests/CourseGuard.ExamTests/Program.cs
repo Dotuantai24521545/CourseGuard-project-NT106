@@ -5,8 +5,10 @@ using CourseGuard.Backend.Services;
 using CourseGuard.Backend.Services.Monitoring;
 
 int passed = 0;
+int total = 0;
 void Run(string name, Action test)
 {
+    total++;
     try { test(); passed++; Console.WriteLine($"PASS {name}"); }
     catch (Exception ex) { Environment.ExitCode = 1; Console.Error.WriteLine($"FAIL {name}: {ex.Message}"); }
 }
@@ -33,6 +35,19 @@ Run("normalization, missing and unknown answers", () =>
     var questions = new[] { new StudentExamScoringQuestion(1, " A ", 2m), new StudentExamScoringQuestion(2, "B", 3m), new StudentExamScoringQuestion(3, "C", 5m) };
     var result = StudentExamScoringService.Calculate(questions, new Dictionary<int, string> { [1] = "a", [2] = "D", [99] = "C" });
     Check(result.CorrectCount == 1 && result.TotalQuestions == 3 && result.Score == 2, "Unexpected total");
+});
+
+Run("three evenly weighted questions give ten on both scoring paths", () =>
+{
+    var answers = new Dictionary<int, string> { [1] = "A", [2] = "A", [3] = "A" };
+    foreach (decimal roundedWeight in new[] { 3.3m, 3.33m })
+    {
+        var questions = Enumerable.Range(1, 3).Select(id =>
+            new TeacherExamQuestionModel { Id = id, CorrectOption = "A", Points = roundedWeight }).ToArray();
+        Check(ExamScoringService.CalculateScore(questions, answers) == 10m, "Perfect exam scored below ten");
+        Check(ExamScoringService.CalculateScore(questions, new Dictionary<int, string> { [1] = "A", [2] = "A" }) == 6.67m,
+            "Partial score did not use the ten-point scale");
+    }
 });
 
 Run("student and teacher scores agree at decimal midpoint", () =>
@@ -505,7 +520,7 @@ try
     });
 }
 finally { if (Directory.Exists(cacheDirectory)) Directory.Delete(cacheDirectory, recursive: true); }
-Console.WriteLine($"{passed}/19 tests passed.");
+Console.WriteLine($"{passed}/{total} tests passed.");
 
 static bool SpinUntil(Func<bool> condition) => SpinWait.SpinUntil(condition, TimeSpan.FromSeconds(5));
 

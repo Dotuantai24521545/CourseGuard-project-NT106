@@ -1,6 +1,6 @@
 # Chạy CourseGuard client–server
 
-Hướng dẫn từng bước cho thành viên lấy code, chạy local, build lại và gửi PR nằm ngay trong [README gốc](../README.md). Mỗi bạn chạy cả server và client trên máy mình; database dev có thể dùng chung. Server chung qua Internet là phương án triển khai sau, không phải điều kiện để phát triển code.
+Xem [README gốc](../README.md) để cài app từ ZIP, lấy code từ `main` hoặc chạy local. Thành viên có thể chạy client và server trên máy mình với database dev chung. Bản kiểm thử qua Internet sử dụng app Windows kết nối tới server của nhóm qua HTTPS.
 
 ## Thành phần
 
@@ -34,7 +34,7 @@ Chat lấy tin mới qua API mỗi 2 giây. Tệp chat/bài tập được tải
 
 WebView2 lấy vé signaling hạn 30 giây, dùng một lần, qua phiên WinForms. Server kiểm tra lớp học và tự gán danh tính người gửi; tín hiệu chỉ chuyển trong cùng lớp. Kết nối native dùng cookie. Trạng thái mở/đóng lớp được đọc qua API mỗi 3 giây. Camera giám sát dùng WebSocket xác thực và chỉ chuyển khung hình cho giảng viên phụ trách.
 
-WebRTC khác mạng còn phụ thuộc STUN/TURN, firewall và quyền camera/mic. Chưa nghiệm thu camera/mic hai máy khác mạng trong lượt chuyển đổi này. STUN/TURN cấu hình ở server bằng `WEBRTC_*`; giới hạn tệp chat, hành vi reconnect/đóng lớp và kịch bản kiểm thử hai máy: xem [REALTIME_STORAGE.md](REALTIME_STORAGE.md).
+WebRTC khác mạng còn phụ thuộc STUN/TURN, firewall và quyền camera/mic. Cấu hình STUN/TURN ở server bằng `WEBRTC_*`. Xem [REALTIME_STORAGE.md](REALTIME_STORAGE.md) để biết giới hạn tệp chat, cách hệ thống xử lý kết nối lại và kịch bản kiểm thử hai máy.
 
 ## Kiểm thử
 
@@ -43,12 +43,25 @@ dotnet run --project tests/CourseGuard.FeatureTests -- --offline
 dotnet run --project tests/CourseGuard.ExamTests
 dotnet run --project tests/CourseGuard.ApiClientTests
 dotnet run --project tests/CourseGuard.ServerSecurityTests
+node --test tests/webrtc/classroom.test.js
 ```
 
 Kết quả và giới hạn ghi ở [SERVER_MIGRATION.md](SERVER_MIGRATION.md). Kiểm thử đầu-cuối qua API dùng database/SMTP thật và dữ liệu tạm; không thay thế nghiệm thu tất cả thao tác giao diện. Các script kiểm thử phiên thật nằm dưới `tests/CourseGuard.ApiClientTests`; cookie kiểm thử phải giữ riêng trong `.local`.
 
 ## Triển khai
 
-Production cần Windows/.NET 10, HTTPS, bí mật riêng ở server và nơi lưu khóa ASP.NET Data Protection bền vững. Script đi kèm chỉ chạy local; không tự triển khai cloud, cấp TURN hay mở firewall. Không chạy script reset database trên dữ liệu đang dùng.
+Triển khai backend trên Windows với .NET 10 hoặc gói server tự chứa runtime. Giữ `.env` ở server, cấp HTTPS/WSS qua lớp công khai và cấu hình nơi lưu khóa ASP.NET Data Protection bền vững. Sau khi cập nhật, kiểm tra `/health` từ bên ngoài VPS rồi mở ZIP của bản tương ứng để thử đăng nhập và vào lớp. `Start-CourseGuard.ps1` dành cho phát triển local. Tránh chạy script reset database trên dữ liệu đang dùng.
 
-Tài liệu kiến trúc trước đây nằm ở [LEGACY_DIRECT_DATABASE.md](LEGACY_DIRECT_DATABASE.md), chỉ dùng đối chiếu lịch sử. Các PR tính năng của thành viên chưa merge vẫn cần review và thích nghi với lớp gọi API mới.
+### Cập nhật app Windows qua GitHub Releases
+
+Máy đang dùng ZIP cũ cần giải nén gói có trình cập nhật một lần. Khi mở app, gói phát hành kiểm tra GitHub Releases và hỏi người dùng trước khi tải. App so SHA-256 của ZIP với digest do GitHub cung cấp, giữ URL API hiện có và mở phiên bản đã giải nén trong LocalAppData. Có thể tiếp tục mở từ thư mục cũ. Khi mất mạng hoặc tải lỗi, app vẫn mở bản hiện có.
+
+Tạo ZIP tại gốc repo bằng lệnh dưới đây, thay ví dụ bằng phiên bản và URL API thực tế.
+
+```powershell
+.\scripts\Publish-CourseGuardWindows.ps1 -Version 1.0.0 -ApiUrl https://api.example.com
+```
+
+Đưa file `CourseGuard-Windows-x64.zip` lên GitHub Release công khai của repo với tag khớp phiên bản, ví dụ `v1.0.0`. Tăng phiên bản cho lần phát hành sau. Dùng bản phát hành ổn định và kiểm tra digest của asset đã có trước khi thông báo cho nhóm. Nếu bản app cần thay đổi API, cập nhật backend trước khi công bố Release. Gói chỉ cập nhật app Windows.
+
+Tài liệu kiến trúc truy cập database trực tiếp nằm ở [LEGACY_DIRECT_DATABASE.md](LEGACY_DIRECT_DATABASE.md) để đối chiếu lịch sử.

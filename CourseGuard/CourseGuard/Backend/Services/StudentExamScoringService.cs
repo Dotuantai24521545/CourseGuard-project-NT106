@@ -13,10 +13,16 @@ namespace CourseGuard.Backend.Services
             int correctCount = 0;
             decimal score = 0;
             int totalQuestions = 0;
+            decimal totalPoints = 0;
+            decimal? firstWeight = null;
+            bool evenlyWeighted = true;
 
             foreach (StudentExamScoringQuestion question in questions)
             {
                 totalQuestions++;
+                totalPoints += question.Points;
+                firstWeight ??= question.Points;
+                evenlyWeighted &= question.Points == firstWeight;
                 if (!answers.TryGetValue(question.QuestionId, out string? answer))
                     continue;
 
@@ -26,6 +32,13 @@ namespace CourseGuard.Backend.Services
                     score += question.Points;
                 }
             }
+
+            // Older exams store the same rounded 10/N weight on every question.
+            // Recover the intended ten-point scale without changing custom weights.
+            if (evenlyWeighted && totalPoints > 0 && totalPoints != 10
+                && (firstWeight == Math.Round(10m / totalQuestions, 2, MidpointRounding.AwayFromZero)
+                    || firstWeight == Math.Round(10m / totalQuestions, 1, MidpointRounding.AwayFromZero)))
+                score = 10m * correctCount / totalQuestions;
 
             return new StudentExamScoreResult(correctCount, totalQuestions,
                 (double)Math.Round(score, 2, MidpointRounding.AwayFromZero));

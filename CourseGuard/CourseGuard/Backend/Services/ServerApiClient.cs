@@ -142,6 +142,8 @@ public static class ServerApiClient
         challenge = null;
         CurrentUser = null;
         using var response = await Transport.Value.PostAsJsonAsync("api/auth/login", new { username, password, deviceName }, ct).ConfigureAwait(false);
+        if (response.StatusCode == HttpStatusCode.Unauthorized)
+            return LoginResultModel.Failed();
         if (response.StatusCode == HttpStatusCode.Forbidden)
             return LoginResultModel.Error(LoginErrorCodes.DeviceBlocked);
 

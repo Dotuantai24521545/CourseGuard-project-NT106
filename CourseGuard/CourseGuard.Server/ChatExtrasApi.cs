@@ -37,7 +37,12 @@ internal static class ChatExtrasApi
         {
             if(!db.CanCreateCoursePoll(Id(p),course))return Results.Forbid();
             if(string.IsNullOrWhiteSpace(r.Question)||r.Question.Length>1000||r.Options is null||r.Options.Count is <2 or >10||r.Options.Any(v=>string.IsNullOrWhiteSpace(v)||v.Length>250))return Results.BadRequest();
-            return Results.Ok(await db.CreatePollMessageAsync(Id(p),course,r.Question,r.Options,ct));
+            var options = r.Options.Select(option => option.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (options.Count < 2)
+                return Results.BadRequest(new { error = "Bình chọn cần ít nhất hai đáp án khác nhau." });
+
+            int messageId = await db.CreatePollMessageAsync(Id(p), course, r.Question, options, ct);
+            return messageId > 0 ? Results.Ok(messageId) : Results.Problem("Không lưu được bình chọn.");
         }).RequireAuthorization(p=>p.RequireRole("TEACHER"));
         api.MapPost("/polls/{poll:int}/vote",async(int poll,Vote r,ClaimsPrincipal p,CourseGuardDbContext db,CancellationToken ct)=>Results.Ok(await db.VotePollAsync(Id(p),poll,r.OptionId,ct)));
         api.MapPost("/polls/{poll:int}/close",async(int poll,ClaimsPrincipal p,CourseGuardDbContext db,CancellationToken ct)=>Results.Ok(await db.ClosePollAsync(Id(p),poll,ct))).RequireAuthorization(p=>p.RequireRole("TEACHER"));

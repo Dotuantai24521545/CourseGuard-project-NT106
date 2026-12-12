@@ -710,7 +710,7 @@ namespace CourseGuard.Frontend.UserControls.Shared.CourseWorkspace
                 SenderRole = _allowPollCreation ? "Teacher" : "Student",
                 Content = content,
                 MessageType = "TEXT",
-                SentAt = DateTime.Now,
+                SentAt = DateTime.UtcNow,
                 DeliveryStatus = "PENDING"
             };
 
@@ -850,7 +850,7 @@ namespace CourseGuard.Frontend.UserControls.Shared.CourseWorkspace
                 FileName = fileInfo.Name,
                 FileSize = fileInfo.Length,
                 MimeType = ResolveComposerFileMimeType(fileInfo.Extension),
-                SentAt = DateTime.Now,
+                SentAt = DateTime.UtcNow,
                 DeliveryStatus = "PENDING"
             };
 
@@ -1041,7 +1041,7 @@ namespace CourseGuard.Frontend.UserControls.Shared.CourseWorkspace
                         FileName = Path.GetFileName(path),
                         FileSize = new FileInfo(path).Length,
                         MimeType = ChatImageHelper.GetMimeType(path),
-                        SentAt = DateTime.Now,
+                        SentAt = DateTime.UtcNow,
                         DeliveryStatus = "PENDING"
                     };
 
@@ -1115,7 +1115,8 @@ namespace CourseGuard.Frontend.UserControls.Shared.CourseWorkspace
                 // Disabling the composer while saving moves focus into the message list, which
                 // scrolls it to the first message; show the new poll at the bottom instead.
                 _scrollToBottomOnNextMessages = true;
-                await RefreshMessagesAsync();
+                int generation = _messageLoadGeneration;
+                await RefreshMessagesAsync(generation, _chatRefreshLifetime.Token);
             }
             catch (Exception ex)
             {

@@ -21,6 +21,7 @@ using System.Drawing;
 using System.Net.WebSockets;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using System.Threading;
 using System.Windows.Forms;
 using EmitOpCode = System.Reflection.Emit.OpCode;
@@ -61,6 +62,31 @@ if (args.Contains("--offline", StringComparer.OrdinalIgnoreCase))
 }
 
 AiServiceTests.Run();
+
+Run("Windows updates accept only a newer repository release with a SHA-256 digest", () =>
+{
+    const string official = "https://github.com/Dotuantai24521545/CourseGuard-project-NT106/releases/download/v1.2.0/CourseGuard-Windows-x64.zip";
+    string digest = "sha256:" + new string('a', 64);
+    WindowsAppUpdate.Release? Choose(string url, string hash, Version installed, bool prerelease = false)
+    {
+        var metadata = JsonSerializer.SerializeToElement(new
+        {
+            draft = false,
+            prerelease,
+            tag_name = "v1.2.0",
+            assets = new[] { new { name = WindowsAppUpdate.AssetName, state = "uploaded",
+                size = 100, digest = hash, browser_download_url = url } }
+        });
+        return WindowsAppUpdate.SelectRelease(metadata, installed);
+    }
+    var current = new Version(1, 1, 0);
+    AssertTrue(Choose(official, digest, current)?.Version == new Version(1, 2, 0), "Expected official update");
+    AssertTrue(Choose(official, digest, new Version(1, 2, 0)) == null, "Do not reinstall existing release");
+    AssertTrue(Choose(official, digest, new Version(2, 0, 0)) == null, "Do not downgrade");
+    AssertTrue(Choose(official, digest, current, true) == null, "Skip pre-release");
+    AssertTrue(Choose(official, "", current) == null, "Reject missing digest");
+    AssertTrue(Choose(official.Replace("github.com", "example.com"), digest, current) == null, "Reject external URL");
+});
 
 Run("app environment required values load .env on demand", () =>
 {

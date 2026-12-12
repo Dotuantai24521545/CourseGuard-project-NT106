@@ -107,7 +107,7 @@ namespace CourseGuard.Frontend.Forms.Student
                 NotificationCount = notificationCount,
                 NotificationPreviewItems = BuildNotificationPreviewItems(notifications)
             };
-            _topbar.ThemeToggled += (_, _) => ReloadCurrentPage();
+            _topbar.ThemeToggled += (_, _) => _sidebar.Invalidate(true);
             _topbar.LogoutRequested += (_, _) => LogoutCurrentUser();
             _topbar.NavigationRequested += Topbar_NavigationRequested;
             _topbar.QuickSearchRequested += Topbar_QuickSearchRequested;
@@ -873,6 +873,15 @@ namespace CourseGuard.Frontend.Forms.Student
                     return;
                 }
             }
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData != Keys.F5) return base.ProcessCmdKey(ref msg, keyData);
+
+            RefreshCourseSelectorItems(_selectedCourseId);
+            ReloadCurrentPage();
+            return true;
         }
 
         private void ReloadCurrentPage()
