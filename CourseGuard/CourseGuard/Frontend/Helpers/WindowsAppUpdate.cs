@@ -18,7 +18,7 @@ internal static class WindowsAppUpdate
     private static readonly HttpClient Http = new(new HttpClientHandler { AllowAutoRedirect = false });
     internal record Release(Version Version, Uri Download, long Size, byte[] Digest);
 
-    internal static bool TryUpdateAtStartup(string? apiUrl)
+    internal static bool TryUpdateAtStartup(string? apiUrl, Action releaseInstance)
     {
         if (!File.Exists(Path.Combine(AppContext.BaseDirectory, Marker))
             || !Uri.TryCreate(apiUrl, UriKind.Absolute, out var endpoint)
@@ -40,7 +40,7 @@ internal static class WindowsAppUpdate
                     .OrderByDescending(item => item.Version);
                 foreach (var item in installed)
                 {
-                    if (IsPackage(item.Path, item.Version!) && Start(item.Path))
+                    if (IsPackage(item.Path, item.Version!) && Start(item.Path, releaseInstance))
                         return true;
                 }
             }
@@ -86,7 +86,7 @@ internal static class WindowsAppUpdate
                 finally { progress.Close(); }
             };
             progress.ShowDialog();
-            return folder is not null && Start(folder);
+            return folder is not null && Start(folder, releaseInstance);
         }
         catch (Exception ex)
         {
@@ -223,8 +223,9 @@ internal static class WindowsAppUpdate
         }
     }
 
-    private static bool Start(string folder)
+    private static bool Start(string folder, Action releaseInstance)
     {
+        releaseInstance();
         using var process = Process.Start(new ProcessStartInfo(Path.Combine(folder, "CourseGuard.exe"))
         {
             WorkingDirectory = folder,

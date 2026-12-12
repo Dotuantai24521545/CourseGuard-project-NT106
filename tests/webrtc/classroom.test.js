@@ -203,7 +203,7 @@ class FakePeer {
 
 // Loads a fresh copy of the page. devices: which kinds getUserMedia can provide. extraConfig is
 // merged into the config the native host injects (for example the pre-join mic/camera choice).
-async function loadClassroom(role, devices, extraConfig = {}) {
+async function loadClassroom(role, devices, extraConfig = {}, beforeCapture = async () => {}) {
     const events = [];
     const peers = [];
     const sent = [];
@@ -228,6 +228,7 @@ async function loadClassroom(role, devices, extraConfig = {}) {
                     requestedMedia.push(constraints);
                     const kind = constraints.audio ? "audio" : "video";
                     if (!devices.includes(kind)) throw new Error("Requested device not found");
+                    await beforeCapture(kind);
                     const track = { kind, enabled: true, readyState: "live", stop() { this.readyState = "ended"; } };
                     localTracks.push(track);
                     return {
@@ -274,6 +275,26 @@ async function loadClassroom(role, devices, extraConfig = {}) {
         deliver: (row) => handler(row),
         errors: () => events.filter(e => e.event === "error" || (e.type === "webrtc-state" && e.state === "failed"))
     };
+}
+
+async function cameraRequestCompletingAfterLeaveIsReleased() {
+    let request;
+    let cameraRequested;
+    const pending = new Promise(resolve => { request = resolve; });
+    const entered = new Promise(resolve => { cameraRequested = resolve; });
+    const page = await loadClassroom("student", ["audio", "video"], { cameraEnabled: false }, async kind => {
+        if (kind !== "video") return;
+        cameraRequested();
+        await pending;
+    });
+    const enabling = page.api.setCameraEnabled(true);
+    await entered;
+    await page.api.cleanup();
+    request();
+    await enabling;
+    check(page.localTracks.some(track => track.kind === "video")
+        && page.localTracks.every(track => track.readyState === "ended"),
+        "classroom: leaving releases camera even if the pending device request completes later");
 }
 
 const fromTeacher = (type, payload) => ({ id: Math.random().toString(16), sender_id: "1", sender_role: "teacher", sender_name: "T", signal_type: type, payload });
@@ -582,6 +603,21 @@ async function classroomRetriesLostHandshake() {
     await student.api.cleanup();
 }
 
+async function reconnectKeepsNewConnection() {
+    const page = await loadClassroom("teacher", ["audio", "video"]);
+    const signal = (row, epoch) => page.deliver({ ...row, connection_epoch: epoch });
+    await Promise.all([2, 3, 4, 5].map(id => signal(presence(id, true), id)));
+    check(page.peers.length === 4, "classroom: four students can join the teacher concurrently");
+    const healthy = page.peers[0];
+    const old = page.peers[3];
+    await signal(presence(5, true), 6);
+    await signal(groupStudent(5, "participant-leave", {}), 5);
+    check(page.peers.length === 5 && page.document.tile("5").isConnected
+        && page.document.tile("2").isConnected && page.peers[0] === healthy && page.peers[4] !== old,
+        "classroom: a late leave cannot remove the fifth person's replacement connection");
+    await page.api.cleanup();
+}
+
 async function studentRaisesHand() {
     const page = await loadClassroom("student", ["audio", "video"]);
     if (typeof page.api.setHandRaised !== "function") {
@@ -702,10 +738,12 @@ async function tilesShowRoleLabels() {
     await joinWithMicAndCameraOff();
     await joinWithDefaultsTurnsDevicesOn();
     await cameraToggleReleasesAndReacquiresDevice();
+    await cameraRequestCompletingAfterLeaveIsReleased();
     await twoStudentsChooseSingleOfferer();
     await fourPeopleOpenGalleryAndPreserveCameraState();
     await fourthPeerFailureDoesNotResetClassroom();
     await classroomRetriesLostHandshake();
+    await reconnectKeepsNewConnection();
     await studentRaisesHand();
     await teacherSeesRaisedHand();
     await studentSeesTeacherPinnedAndCanUnpin();

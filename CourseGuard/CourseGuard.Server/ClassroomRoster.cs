@@ -19,8 +19,9 @@ internal sealed class ClassroomRoster<TPeer> where TPeer : class
     private readonly object sync = new();
     private readonly Dictionary<Guid, Entry> entries = new();
     private readonly Dictionary<int, long> closeVersions = new();
+    private long connectionEpoch;
 
-    public sealed record AddResult(bool Accepted, IReadOnlyList<TPeer> Replaced, ClassroomAddFailure Failure = ClassroomAddFailure.None);
+    public sealed record AddResult(bool Accepted, IReadOnlyList<TPeer> Replaced, ClassroomAddFailure Failure = ClassroomAddFailure.None, long Epoch = 0);
 
     /// <summary>Captures the session's close version before checking DB access so a concurrent
     /// <see cref="CloseSession"/> is observed atomically when <see cref="Add"/> runs.</summary>
@@ -49,7 +50,7 @@ internal sealed class ClassroomRoster<TPeer> where TPeer : class
             if (others >= maxConnectionsPerSession) return new(false, Array.Empty<TPeer>(), ClassroomAddFailure.RoomFull);
             foreach (var entry in replaced) entries.Remove(entry.Key);
             entries[key] = new(key, user, session, channel, peer);
-            return new(true, replaced.Select(e => e.Peer).ToList(), ClassroomAddFailure.None);
+            return new(true, replaced.Select(e => e.Peer).ToList(), Epoch: ++connectionEpoch);
         }
     }
 
