@@ -155,6 +155,7 @@
                     if (this.manuallyStopped) {
                         return;
                     }
+                    console.info("Classroom signaling closed", { code: event?.code, wasOpen });
                     const terminal = CourseGuardRelaySignaling.terminalCloseReason(event?.code);
                     if (terminal) {
                         this.manuallyStopped = true;

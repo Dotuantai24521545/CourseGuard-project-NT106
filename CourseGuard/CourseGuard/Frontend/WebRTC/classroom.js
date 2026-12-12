@@ -140,6 +140,7 @@
             role: String(config.role).toLowerCase(),
             displayName: config.displayName || config.role,
             stunUrls: parseStunUrls(config.stunUrls),
+            forceRelay: config.forceRelay === true,
             iceServers: parseIceServers(config)
         };
     }
@@ -628,6 +629,7 @@
         if (existing) return existing;
 
         const peer = new RTCPeerConnection({
+            iceTransportPolicy: state.config.forceRelay ? "relay" : "all",
             iceServers: state.config.iceServers
         });
 
@@ -716,6 +718,12 @@
                 watchPeerConnection(key, peer, OFFER_RETRY_MS);
             }
             if (status === "connected" || status === "failed") void reportPeerStats(key, peer, status);
+            if (status === "connected") {
+                window.setTimeout(() => {
+                    if (state.peers.get(key) === peer && peer.connectionState === "connected")
+                        void reportPeerStats(key, peer, "connected-followup");
+                }, 5000);
+            }
             renderLayout();
         };
 
@@ -732,10 +740,13 @@
             const pair = transport && stats.get(transport.selectedCandidatePairId);
             const local = pair && stats.get(pair.localCandidateId);
             const remote = pair && stats.get(pair.remoteCandidateId);
-            const video = rows.filter(row => row.type === "inbound-rtp" && row.kind === "video");
+            const inbound = rows.filter(row => row.type === "inbound-rtp");
+            const audioBytes = inbound.filter(row => row.kind === "audio")
+                .reduce((sum, row) => sum + (row.bytesReceived || 0), 0);
+            const video = inbound.filter(row => row.kind === "video");
             const bytes = video.reduce((sum, row) => sum + (row.bytesReceived || 0), 0);
             const frames = video.reduce((sum, row) => sum + (row.framesDecoded || 0), 0);
-            post("log", { message: `WebRTC peer=${key} state=${status} route=${local?.candidateType || "none"}/${remote?.candidateType || "none"} videoBytes=${bytes} decodedFrames=${frames}` });
+            post("log", { message: `WebRTC peer=${key} state=${status} route=${local?.candidateType || "none"}/${remote?.candidateType || "none"} audioBytes=${audioBytes} videoBytes=${bytes} decodedFrames=${frames}` });
         } catch {
             // The browser can reject getStats while a connection is closing.
         }

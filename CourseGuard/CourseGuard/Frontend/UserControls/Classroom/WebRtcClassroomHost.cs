@@ -376,6 +376,7 @@ namespace CourseGuard.Frontend.UserControls.Classroom
                 relayWsUrl = apiMode?CourseGuard.Backend.Services.ServerApiClient.ClassroomRelayUrl:AppEnvironment.GetOptional("RELAY_WS_URL") ?? string.Empty,
                 stunUrls = AppEnvironment.GetOptional("WEBRTC_STUN_URLS") ?? "stun:stun.l.google.com:19302",
                 iceServers = serverIceServers ?? BuildIceServers(),
+                forceRelay = Environment.GetEnvironmentVariable("COURSEGUARD_WEBRTC_TEST_RELAY") == "1",
                 sessionId = _options.SessionId,
                 roomId = _options.RoomId,
                 userId = _options.UserId,

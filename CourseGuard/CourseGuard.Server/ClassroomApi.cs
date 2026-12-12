@@ -152,7 +152,13 @@ internal sealed class ClassroomApi(TimeProvider? clock = null)
                 }while(!result.EndOfMessage);
                 if(result.MessageType!=WebSocketMessageType.Text||self.CloseCode!=0)continue;
                 if(DateTimeOffset.UtcNow-window>TimeSpan.FromSeconds(10)){window=DateTimeOffset.UtcNow;count=0;}
-                if(++count>100)return;
+                if(++count>100)
+                {
+                    ctx.RequestServices.GetRequiredService<ILogger<ClassroomApi>>()
+                        .LogWarning("Classroom signaling rate limit reached for session {Session}, user {User}, channel {Channel}",session,user,channel);
+                    self.Close(1013,"signaling-rate-limit");
+                    return;
+                }
                 if(DateTimeOffset.UtcNow-checkedAt>TimeSpan.FromSeconds(30))
                 {if(await Role(db,user,session,ct)!=role)return;checkedAt=DateTimeOffset.UtcNow;}
                 JsonObject? row;
