@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using CourseGuard.Backend.Controllers;
@@ -27,12 +28,14 @@ namespace CourseGuard.Frontend.Forms.Teacher
         private readonly NumericUpDown _numMedium = new() { Minimum = 0, Maximum = 20, Value = 2 };
         private readonly NumericUpDown _numHard = new() { Minimum = 0, Maximum = 20, Value = 1 };
         private readonly Button _btnOpenFile = TeacherTabChrome.SecondaryButton("📁 Chọn file (.txt)");
-        private readonly Button _btnGenerate = TeacherTabChrome.PrimaryButton("🤖 Sinh câu hỏi AI (Qwen)");
-        private readonly Button _btnSaveSelected = TeacherTabChrome.PrimaryButton("💾 Thêm câu hỏi đã chọn vào bài thi");
+        private readonly Button _btnGenerate = TeacherTabChrome.PrimaryButton("🤖 Sinh câu hỏi AI");
+        private readonly Button _btnSaveSelected = TeacherTabChrome.PrimaryButton("💾 Thêm câu đã chọn");
         private readonly Button _btnClose = TeacherTabChrome.SecondaryButton("Đóng");
         private readonly Label _lblStatus = new() { AutoSize = true, ForeColor = Color.LightGray };
+        private readonly Label _lblQuestionCount = new() { AutoSize = true, Margin = new Padding(10, 9, 0, 0) };
         private readonly DataGridView _grid = new();
         private readonly List<AiGeneratedQuestion> _generatedQuestions = new();
+        private CancellationTokenSource? _generation;
 
         public bool QuestionsAdded { get; private set; }
 
@@ -41,11 +44,24 @@ namespace CourseGuard.Frontend.Forms.Teacher
             _teacherId = teacherId;
             _examId = examId;
             _courseId = courseId;
-            Text = "🤖 Tạo đề thi tự động bằng AI (OpenRouter Qwen)";
+            Text = "🤖 Tạo câu hỏi bằng AI";
             Width = 1000;
             Height = 680;
             BuildLayout();
             WireEvents();
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            var workArea = Rectangle.Inflate(Screen.FromControl(Owner ?? this).WorkingArea, -8, -8);
+            int width = Math.Min(Width, workArea.Width);
+            int height = Math.Min(Height, workArea.Height);
+            SetBounds(
+                Math.Clamp(Left, workArea.Left, workArea.Right - width),
+                Math.Clamp(Top, workArea.Top, workArea.Bottom - height),
+                width,
+                height);
+            base.OnShown(e);
         }
 
         private void BuildLayout()
@@ -57,9 +73,12 @@ namespace CourseGuard.Frontend.Forms.Teacher
                 RowCount = 3,
                 Padding = new Padding(0)
             };
-            mainLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 210));
+            var inputRow = new RowStyle(SizeType.Absolute, 278);
+            mainLayout.RowStyles.Add(inputRow);
             mainLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            mainLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
+            mainLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
+            mainLayout.SizeChanged += (_, _) =>
+                inputRow.Height = Math.Clamp(mainLayout.ClientSize.Height - 142, 150, 278);
 
             // Top Panel (Inputs & Controls)
             var topGroup = new GroupBox
@@ -76,27 +95,31 @@ namespace CourseGuard.Frontend.Forms.Teacher
                 RowCount = 2,
                 Padding = new Padding(8)
             };
-            topGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 70));
-            topGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 30));
+            topGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 65));
+            topGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35));
             topGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             topGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, TeacherCourseDialog.DefaultInputRowHeight));
 
             _txtTopic.Dock = DockStyle.Fill;
+            _txtTopic.MaxLength = AiQuestionGeneratorService.MaxQuestionTopicLength;
             _txtTopic.PlaceholderText = "Dán nội dung bài giảng, tóm tắt giáo trình hoặc chủ đề kiến thức tại đây...";
             topGrid.Controls.Add(_txtTopic, 0, 0);
 
             var optionsPanel = new FlowLayoutPanel
             {
+                Name = "DifficultyOptions",
                 Dock = DockStyle.Fill,
                 FlowDirection = FlowDirection.TopDown,
+                AutoScroll = true,
                 WrapContents = false,
-                Padding = new Padding(6, 0, 0, 0)
+                Padding = new Padding(6, 0, 6, 0),
+                AccessibleName = "Số câu theo độ khó"
             };
-            optionsPanel.Controls.Add(new Label { Text = "Số câu Nhận biết (Easy):", AutoSize = true, Font = AppFonts.Body });
+            optionsPanel.Controls.Add(new Label { Text = "Nhận biết (Easy)", AutoSize = true, Font = AppFonts.Body });
             optionsPanel.Controls.Add(_numEasy);
-            optionsPanel.Controls.Add(new Label { Text = "Số câu Thông hiểu (Medium):", AutoSize = true, Font = AppFonts.Body });
+            optionsPanel.Controls.Add(new Label { Text = "Thông hiểu (Medium)", AutoSize = true, Font = AppFonts.Body });
             optionsPanel.Controls.Add(_numMedium);
-            optionsPanel.Controls.Add(new Label { Text = "Số câu Vận dụng (Hard):", AutoSize = true, Font = AppFonts.Body });
+            optionsPanel.Controls.Add(new Label { Text = "Vận dụng (Hard)", AutoSize = true, Font = AppFonts.Body });
             optionsPanel.Controls.Add(_numHard);
             topGrid.Controls.Add(optionsPanel, 1, 0);
 
@@ -109,6 +132,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
             };
             actionFlow.Controls.Add(_btnOpenFile);
             actionFlow.Controls.Add(_btnGenerate);
+            actionFlow.Controls.Add(_lblQuestionCount);
             topGrid.Controls.Add(actionFlow, 0, 1);
             topGrid.SetColumnSpan(actionFlow, 2);
 
@@ -136,15 +160,26 @@ namespace CourseGuard.Frontend.Forms.Teacher
             _grid.Columns.Add(new DataGridViewCheckBoxColumn { Name = "Select", HeaderText = "Chọn", Width = 50 });
             _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Content", HeaderText = "Câu hỏi AI sinh ra", AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill });
             _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Options", HeaderText = "Các lựa chọn A/B/C/D", Width = 260 });
-            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Correct", HeaderText = "Độ kho / Đáp án", Width = 130 });
+            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Correct", HeaderText = "Độ khó / Đáp án", Width = 130 });
         }
 
         private void WireEvents()
         {
+            FormClosed += (_, _) => _generation?.Cancel();
+            _numEasy.ValueChanged += (_, _) => UpdateQuestionCount();
+            _numMedium.ValueChanged += (_, _) => UpdateQuestionCount();
+            _numHard.ValueChanged += (_, _) => UpdateQuestionCount();
+            UpdateQuestionCount();
             _btnClose.Click += (_, _) => Close();
             _btnOpenFile.Click += OpenFile_Click;
             _btnGenerate.Click += async (_, _) => await GenerateAiQuestionsAsync();
             _btnSaveSelected.Click += async (_, _) => await SaveSelectedQuestionsAsync();
+        }
+
+        private void UpdateQuestionCount()
+        {
+            int total = (int)(_numEasy.Value + _numMedium.Value + _numHard.Value);
+            _lblQuestionCount.Text = $"Tổng {total}/{AiQuestionGeneratorService.MaxQuestionCount} câu";
         }
 
         private void OpenFile_Click(object? sender, EventArgs e)
@@ -176,20 +211,23 @@ namespace CourseGuard.Frontend.Forms.Teacher
             int easy = (int)_numEasy.Value;
             int medium = (int)_numMedium.Value;
             int hard = (int)_numHard.Value;
-            if (easy + medium + hard <= 0)
+            if (easy + medium + hard is < 1 or > AiQuestionGeneratorService.MaxQuestionCount)
             {
-                MessageBox.Show("Vui lòng chọn số lượng câu hỏi lớn hơn 0 trước khi sinh câu hỏi.", "Thông báo", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(this, $"Chọn tổng số câu từ 1 đến {AiQuestionGeneratorService.MaxQuestionCount}.",
+                    "Số lượng câu hỏi", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
+            using var generation = new CancellationTokenSource();
+            _generation = generation;
             _btnGenerate.Enabled = false;
-            _lblStatus.Text = "⏳ Đang kết nối OpenRouter Qwen AI để sinh câu hỏi... Vui lòng đợi trong giây lát.";
+            _lblStatus.Text = $"Đang tạo {easy + medium + hard} câu hỏi...";
             _generatedQuestions.Clear();
             _grid.Rows.Clear();
 
             try
             {
-                var result = await _aiService.GenerateQuestionsAsync(topic, easy, medium, hard);
+                var result = await _aiService.GenerateQuestionsAsync(topic, easy, medium, hard, generation.Token);
                 if (IsDisposed)
                     return;
 
@@ -205,21 +243,27 @@ namespace CourseGuard.Frontend.Forms.Teacher
                 {
                     string optionsStr = $"A. {q.OptionA} | B. {q.OptionB} | C. {q.OptionC} | D. {q.OptionD}";
                     string infoStr = $"[{q.Level}] - Đáp án {q.CorrectOption}";
-                    _grid.Rows.Add(true, q.Content, optionsStr, infoStr);
+                    int rowIndex = _grid.Rows.Add(true, q.Content, optionsStr, infoStr);
+                    _grid.Rows[rowIndex].Cells["Correct"].ToolTipText = q.Explanation;
                 }
 
-                _lblStatus.Text = $"✅ Đã sinh thành công {result.Count} câu hỏi từ OpenRouter AI!";
+                _lblStatus.Text = $"Đã tạo {result.Count} câu hỏi. Bạn có thể kiểm tra trước khi thêm vào đề.";
+            }
+            catch (OperationCanceledException) when (generation.IsCancellationRequested)
+            {
+                // The dialog closed while the server was still generating questions.
             }
             catch (Exception ex)
             {
                 if (!IsDisposed)
                 {
                     _lblStatus.Text = "❌ Lỗi thực thi sinh câu hỏi AI.";
-                    MessageBox.Show($"Lỗi AI: {ex.Message}", "Lỗi", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    MessageBox.Show(this, ex.Message, "Tạo câu hỏi AI", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
             }
             finally
             {
+                _generation = null;
                 if (!IsDisposed && !_btnGenerate.IsDisposed)
                 {
                     _btnGenerate.Enabled = true;

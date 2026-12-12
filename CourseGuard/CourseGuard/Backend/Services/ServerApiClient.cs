@@ -20,17 +20,20 @@ public static class ServerApiClient
     private static readonly CookieContainer Cookies = new();
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     { PreferredObjectCreationHandling = System.Text.Json.Serialization.JsonObjectCreationHandling.Populate };
-    private static readonly Lazy<HttpClient> Transport = new(() =>
+    private static readonly Lazy<HttpClient> Transport = new(() => CreateTransport(TimeSpan.FromSeconds(45)));
+    private static readonly Lazy<HttpClient> AiQuestionsTransport = new(() => CreateTransport(TimeSpan.FromSeconds(95)));
+
+    private static HttpClient CreateTransport(TimeSpan timeout)
     {
         var url = AppEnvironment.GetRequired("COURSEGUARD_API_URL");
         var address = new Uri(url.TrimEnd('/') + "/");
         if (address.Scheme != "https" && !(address.Scheme == "http" && address.IsLoopback))
             throw new InvalidOperationException("API phải dùng HTTPS, trừ khi chạy localhost.");
         var http = new HttpClient(new HttpClientHandler { CookieContainer = Cookies, AllowAutoRedirect = false })
-        { BaseAddress = address, Timeout = TimeSpan.FromSeconds(45) };
+        { BaseAddress = address, Timeout = timeout };
         http.DefaultRequestHeaders.Add("X-CourseGuard-Client", "desktop");
         return http;
-    });
+    }
     public static bool Enabled => !string.IsNullOrWhiteSpace(AppEnvironment.GetOptional("COURSEGUARD_API_URL"));
     public static UserModel? CurrentUser { get; private set; }
     private static string? challenge;
@@ -103,6 +106,22 @@ public static class ServerApiClient
         using var response = await Transport.Value.PostAsJsonAsync(path, value, ct).ConfigureAwait(false);
         await EnsureSuccess(response, ct).ConfigureAwait(false);
         return (await response.Content.ReadFromJsonAsync<T>(JsonOptions, ct).ConfigureAwait(false))!;
+    }
+    internal static async Task<T> PostAiQuestionsAsync<T>(object value, CancellationToken ct)
+    {
+        try
+        {
+            using var response = await AiQuestionsTransport.Value.PostAsJsonAsync("api/ai/questions", value, ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode && (int)response.StatusCode >= 500
+                && await ReadServerErrorAsync(response, ct).ConfigureAwait(false) is { } error)
+                throw new InvalidOperationException(error);
+            await EnsureSuccess(response, ct).ConfigureAwait(false);
+            return (await response.Content.ReadFromJsonAsync<T>(JsonOptions, ct).ConfigureAwait(false))!;
+        }
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
+        {
+            throw new TimeoutException("Máy chủ chưa trả kết quả AI. Hãy thử lại với ít câu hơn hoặc rút gọn tài liệu.", ex);
+        }
     }
     public static async Task PostAsync(string path, object value, CancellationToken ct = default)
     {
