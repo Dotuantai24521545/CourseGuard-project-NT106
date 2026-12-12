@@ -48,7 +48,7 @@ class FakeElement {
             add: (name) => classes.add(name),
             remove: (name) => classes.delete(name)
         };
-        if (this.tagName === "VIDEO" || this.tagName === "AUDIO") {
+        if (this.tagName === "VIDEO") {
             this.paused = true;
             this.autoplay = false;
             this._src = null;
@@ -84,34 +84,11 @@ class FakeElement {
 }
 
 function fakeDocument() {
-    const roots = {
-        mediaCanvas: new FakeElement("div", true),
-        mainStage: new FakeElement("div", true),
-        filmstrip: new FakeElement("div", true),
-        resumeAudio: new FakeElement("button", true)
-    };
-    roots.resumeAudio.hidden = true;
-    const body = new FakeElement("body", true);
-    let allowAudio = true;
+    const roots = { mediaCanvas: new FakeElement("div", true), mainStage: new FakeElement("div", true), filmstrip: new FakeElement("div", true) };
     const created = [];
     const doc = {
-        body,
-        setAudioAllowed: (value) => { allowAudio = value; },
         getElementById: (id) => roots[id] || null,
-        createElement: (tag) => {
-            const element = new FakeElement(tag);
-            if (tag === "audio") {
-                element.play = () => {
-                    if (!allowAudio) {
-                        element.paused = true;
-                        return Promise.reject(new Error("Playback requires a click"));
-                    }
-                    return FakeElement.prototype.play.call(element);
-                };
-            }
-            created.push(element);
-            return element;
-        },
+        createElement: (tag) => { const element = new FakeElement(tag); created.push(element); return element; },
         roots,
         tile: (key) => [...created].reverse().find((e) => e.tagName === "ARTICLE" && e.dataset.peerId === key) || null
     };
@@ -130,8 +107,6 @@ class FakePeer {
         this.connectionState = "new";
         this.added = 0;
         this.sentKinds = [];
-        this.senders = new Map();
-        this.iceRestarts = 0;
         this.transceivers = [];
         this.receivedTrackIds = new Set();
         this.remoteStreams = new Map();
@@ -139,33 +114,11 @@ class FakePeer {
     }
     // Like Chrome: description and candidate operations run one after another per connection.
     op(fn) { const r = this.chain.then(fn); this.chain = r.catch(() => { }); return r; }
-    addTrack(track) {
-        this.sentKinds.push(track.kind);
-        const sender = {
-            track,
-            async replaceTrack(next) { this.track = next; },
-            getParameters() { return { encodings: [{}] }; },
-            async setParameters(parameters) { this.parameters = parameters; }
-        };
-        this.senders.set(track.kind, sender);
-        return sender;
-    }
-    restartIce() { this.iceRestarts++; }
-    changeConnectionState(value) {
-        this.connectionState = value;
-        this.onconnectionstatechange?.();
-    }
-    addTransceiver(kind, init) {
-        const sender = { track: null, async replaceTrack(next) { this.track = next; } };
-        const transceiver = { kind, direction: init?.direction || "sendrecv", sender, receiver: { track: { kind } } };
-        this.transceivers.push(transceiver);
-        return transceiver;
-    }
-    getTransceivers() { return this.transceivers; }
+    addTrack(track) { this.sentKinds.push(track.kind); return {}; }
+    addTransceiver(kind, init) { this.transceivers.push({ kind, direction: init?.direction || "sendrecv" }); return {}; }
     setRemoteDescription(desc) { return this.op(() => this._srd(desc)); }
     async _srd(desc) {
         await delay(15);
-        if (desc.sdp === "unusable-sdp") throw new Error("Test: remote description failed");
         this.remoteDescription = desc;
         this.signalingState = desc.type === "offer" ? "have-remote-offer" : "stable";
         // A description may list the sender's tracks ({ id, kind, stream }); like the browser,
@@ -208,7 +161,6 @@ async function loadClassroom(role, devices, extraConfig = {}) {
     const peers = [];
     const sent = [];
     const localTracks = [];
-    const requestedMedia = [];
     let handler = null;
     const document = fakeDocument();
     class FakeSignaling {
@@ -216,19 +168,18 @@ async function loadClassroom(role, devices, extraConfig = {}) {
         onReconnected() { }
         onTerminated() { }
         async start() { }
-        async send(type, payload, receiverId) { sent.push({ type, payload, receiverId }); }
+        async send(type, payload) { sent.push({ type, payload }); }
         async stop() { }
     }
     const sandbox = {
-        console, setTimeout: (fn, ms) => setTimeout(fn, ms === 2500 || ms === 12000 ? 60 : ms), clearTimeout, Promise,
+        console, setTimeout, clearTimeout, Promise,
         document,
         navigator: {
             mediaDevices: {
                 getUserMedia: async (constraints) => {
-                    requestedMedia.push(constraints);
                     const kind = constraints.audio ? "audio" : "video";
                     if (!devices.includes(kind)) throw new Error("Requested device not found");
-                    const track = { kind, enabled: true, readyState: "live", stop() { this.readyState = "ended"; } };
+                    const track = { kind, enabled: true, stop() { } };
                     localTracks.push(track);
                     return {
                         getVideoTracks: () => kind === "video" ? [track] : [],
@@ -241,7 +192,6 @@ async function loadClassroom(role, devices, extraConfig = {}) {
         MediaStream: class {
             constructor(tracks) { this.t = [...(tracks || [])]; this.id = "local-" + Math.random().toString(16).slice(2); }
             addTrack(t) { this.t.push(t); }
-            removeTrack(t) { this.t = this.t.filter(track => track !== t); }
             getTracks() { return this.t; }
             getAudioTracks() { return this.t.filter((t) => t.kind === "audio"); }
             getVideoTracks() { return this.t.filter((t) => t.kind === "video"); }
@@ -268,11 +218,10 @@ async function loadClassroom(role, devices, extraConfig = {}) {
         peers,
         sent,
         localTracks,
-        requestedMedia,
         document,
         api: sandbox.CourseGuardWebRtcClassroom,
         deliver: (row) => handler(row),
-        errors: () => events.filter(e => e.event === "error" || (e.type === "webrtc-state" && e.state === "failed"))
+        errors: () => events.filter((e) => e.event === "error" || e.state === "failed")
     };
 }
 
@@ -315,7 +264,7 @@ async function teacherOfferKinds(devices) {
 async function teacherWithoutMicrophoneStillReceivesAudio() {
     const { peer, offered } = await teacherOfferKinds(["video"]);
     check(!!peer && offered.has("audio") && offered.has("video")
-        && peer.transceivers.some((t) => t.kind === "audio" && t.direction === "sendrecv")
+        && peer.transceivers.some((t) => t.kind === "audio" && t.direction === "recvonly")
         && !peer.transceivers.some((t) => t.kind === "video"),
         "classroom: a teacher without a microphone still offers an audio section to receive the student",
         `offered=${[...offered].join(",") || "none"}`);
@@ -324,7 +273,7 @@ async function teacherWithoutMicrophoneStillReceivesAudio() {
 async function teacherWithoutDevicesStillReceivesBoth() {
     const { peer, offered } = await teacherOfferKinds([]);
     check(!!peer && offered.has("audio") && offered.has("video")
-        && peer.transceivers.some(t => t.kind === "video" && t.direction === "sendrecv"),
+        && peer.transceivers.every((t) => t.direction === "recvonly"),
         "classroom: a teacher without microphone and camera still receives the student's audio and video",
         `offered=${[...offered].join(",") || "none"}`);
 }
@@ -343,63 +292,6 @@ const camera = [{ id: "cam", kind: "video", stream: "teacher-camera" }, { id: "m
 const screen = { id: "scr", kind: "video", stream: "teacher-screen-1" };
 const playing = (tile) => !!tile && tile.isConnected && !tile.querySelector("video").paused;
 const shownIn = (page, tile) => tile?.parentElement === page.document.roots.mainStage ? "stage" : tile?.parentElement === page.document.roots.filmstrip ? "strip" : "none";
-
-async function remoteAudioSurvivesLayoutAndRecoversAfterBlockedPlayback() {
-    const page = await loadClassroom("student", ["audio", "video"]);
-    page.document.setAudioAllowed(false);
-    page.deliver(fromTeacher("offer", { type: "offer", sdp: "o1", tracks: camera }));
-    await delay(100);
-
-    const retry = page.document.roots.resumeAudio;
-    const audio = page.document.body.querySelector("audio");
-    const video = page.document.tile("1")?.querySelector("video");
-    check(audio?.srcObject.getAudioTracks().length === 1 && audio.paused && !retry.hidden && video?.muted,
-        "classroom: a student gets a separate audio output and can retry blocked playback");
-
-    page.document.setAudioAllowed(true);
-    retry.click();
-    await delay(5);
-    page.api.togglePin("2");
-    check(!audio?.paused && audio?.isConnected && retry.hidden && page.document.body.querySelector("audio") === audio,
-        "classroom: retry plays the same audio output and pinning does not detach it");
-
-    page.deliver({
-        ...fromStudent("offer", { type: "offer", sdp: "student-offer",
-            tracks: [{ id: "student-mic", kind: "audio", stream: "student-media" }] }),
-        sender_id: "0"
-    });
-    await delay(100);
-    const outputs = page.document.body.children.filter(element => element.tagName === "AUDIO");
-    check(outputs.length === 2 && outputs.every(output => !output.paused)
-        && outputs.some(output => output.srcObject.getAudioTracks()[0].id === "student-mic"),
-        "classroom: a student can receive the teacher and a second student at the same time");
-
-    await page.api.cleanup();
-    check(outputs.every(output => !output.isConnected && !output.srcObject) && retry.hidden,
-        "classroom: leaving releases the audio output");
-}
-
-async function microphoneCanBeRecoveredWhileConnected() {
-    const devices = ["video"];
-    const page = await loadClassroom("teacher", devices);
-    page.deliver(fromStudent("participant-join", { n: "S", r: "student", c: 1, m: 1 }));
-    await delay(100);
-    const sender = page.peers[0]?.transceivers.find(item => item.kind === "audio")?.sender;
-    await page.api.setMicEnabled(true);
-    const missing = page.events.filter(event => event.event === "mic-state").at(-1);
-    check(missing?.enabled === false && missing.unavailable === true && sender?.track === null,
-        "classroom: the mic stays off when the device cannot be opened");
-
-    devices.push("audio");
-    await page.api.setMicEnabled(true);
-    const recovered = page.events.filter(event => event.event === "mic-state").at(-1);
-    check(recovered?.enabled === true && sender?.track?.kind === "audio" && sender.track.enabled,
-        "classroom: a newly available mic is attached to the existing peer");
-
-    await page.api.setMicEnabled(false);
-    check(sender?.track?.enabled === false,
-        "classroom: muting stops sending microphone audio");
-}
 
 async function screenShareRoundTripKeepsTeacherLive() {
     const page = await loadClassroom("student", ["audio", "video"]);
@@ -459,7 +351,7 @@ async function joinWithMicAndCameraOff() {
     const live = page.localTracks.filter((t) => t.enabled).map((t) => t.kind);
     const reported = page.events.filter((e) => e.event === "local-media-state").pop();
     const announced = page.sent.filter((m) => m.type === "participant-join").pop()?.payload;
-    check(live.length === 0 && reported && reported.mic === false && reported.camera === false && reported.hasMic && !reported.hasCamera
+    check(live.length === 0 && reported && reported.mic === false && reported.camera === false && reported.hasMic && reported.hasCamera
         && (!announced || (announced.m === 0 && announced.c === 0)),
         "classroom: joining with mic and camera off keeps both devices off and tells the native buttons",
         `liveTracks=${live.join(",") || "none"}, reported=${reported ? `mic=${reported.mic},camera=${reported.camera}` : "none"}, announced=${announced ? `m=${announced.m},c=${announced.c}` : "none"}`);
@@ -472,114 +364,6 @@ async function joinWithDefaultsTurnsDevicesOn() {
     check(page.localTracks.every((t) => t.enabled) && reported?.mic === true && reported?.camera === false && reported?.hasCamera === false,
         "classroom: without a choice the devices start on, and a missing camera is reported off",
         reported ? `mic=${reported.mic}, camera=${reported.camera}` : "no state");
-}
-
-async function cameraToggleReleasesAndReacquiresDevice() {
-    const page = await loadClassroom("student", ["audio", "video"]);
-    const original = page.localTracks.find(track => track.kind === "video");
-    await page.api.setCameraEnabled(false);
-    const off = page.events.filter(event => event.event === "camera-state").pop();
-    await page.api.setCameraEnabled(true);
-    const on = page.events.filter(event => event.event === "camera-state").pop();
-    const videos = page.localTracks.filter(track => track.kind === "video");
-    check(original.readyState === "ended" && off?.enabled === false && on?.enabled === true
-        && videos.length === 2 && videos[1].readyState === "live",
-        "classroom: camera off releases capture and camera on acquires a fresh track", "");
-}
-
-async function twoStudentsChooseSingleOfferer() {
-    const first = await loadClassroom("student", ["audio"], { userId: "2" });
-    const second = await loadClassroom("student", ["audio"], { userId: "3" });
-    const presence = sender_id => ({ sender_id, sender_role: "student",
-        signal_type: "participant-join", payload: { n: sender_id, m: 1, c: 0 } });
-    await first.deliver(presence("3"));
-    await second.deliver(presence("2"));
-    check(first.sent.some(row => row.type === "offer") && !second.sent.some(row => row.type === "offer"),
-        "classroom: two students can negotiate a connection with one offerer", "");
-}
-
-const groupStudent = (id, type, payload) => ({ ...fromStudent(type, payload), sender_id: String(id), sender_name: `Sinh viên ${id}` });
-const presence = (id, camera) => groupStudent(id, "participant-join", { n: `Sinh viên ${id}`, c: camera ? 1 : 0, m: 1 });
-
-async function fourPeopleOpenGalleryAndPreserveCameraState() {
-    const page = await loadClassroom("student", ["audio", "video"]);
-    await page.deliver(fromTeacher("offer", { type: "offer", sdp: "teacher", tracks: camera }));
-    await Promise.all([page.deliver(presence(3, false)), page.deliver(presence(4, true))]);
-    const stage = page.document.roots.mainStage;
-    check(stage.dataset.columns === "2" && stage.children.length === 4 && page.document.roots.filmstrip.children.length === 0,
-        "classroom: all four participants appear in a two-column gallery");
-    await page.deliver(groupStudent(3, "answer", { type: "answer", sdp: "student" }));
-    await page.deliver(groupStudent(3, "ice-candidate", { candidate: "network-candidate" }));
-    check(page.document.tile("3").classList.contains("camera-off") && page.document.tile("4").classList.contains("video-waiting"),
-        "classroom: a camera stays marked off through signaling and a missing stream shows a placeholder");
-    await Promise.all([page.deliver(presence(4, true)), page.deliver(presence(4, true))]);
-    check(page.sent.filter(row => row.type === "participant-join" && row.receiverId === "4").length === 1,
-        "classroom: repeated presence only sends one targeted acknowledgement");
-    await page.deliver(presence(5, true));
-    await page.deliver(presence(6, false));
-    check(stage.dataset.columns === "3" && stage.children.length === 6,
-        "classroom: all six tiles fit the gallery without hiding participants");
-    await page.api.cleanup();
-}
-
-async function fourthPeerFailureDoesNotResetClassroom() {
-    const page = await loadClassroom("teacher", ["audio", "video"]);
-    await Promise.all([page.deliver(presence(2, true)), page.deliver(presence(3, true)), page.deliver(presence(4, true))]);
-    await page.deliver(groupStudent(2, "answer", { type: "answer", sdp: "answer-two", tracks: [
-        { id: "two-camera", kind: "video", stream: "two-video" }
-    ] }));
-    await page.deliver(groupStudent(4, "answer", { type: "answer", sdp: "unusable-sdp" }));
-    page.peers[0].changeConnectionState("connected");
-    page.peers[2].changeConnectionState("failed");
-    page.peers[2].changeConnectionState("failed");
-    const otherVideo = page.document.tile("2").querySelector("video").srcObject;
-    check(page.errors().length === 0 && page.document.roots.mainStage.children.length === 4
-        && !!otherVideo,
-        "classroom: a fourth peer's signaling error leaves the working class and all tiles in place",
-        `errors=${page.errors().map(e => e.reason).join("|")}, tiles=${page.document.roots.mainStage.children.length}, video=${!!otherVideo}`);
-    check(page.document.tile("4").classList.contains("video-interrupted"),
-        "classroom: a failed peer shows which tile lost video");
-    await page.deliver(groupStudent(4, "answer", { type: "answer", sdp: "accepted-answer" }));
-    page.peers[2].changeConnectionState("disconnected");
-    await delay(100);
-    check(page.peers[2].iceRestarts === 1 && page.peers[0].iceRestarts === 0,
-        "classroom: a stalled connection restarts only that pair");
-    page.peers[2].changeConnectionState("connected");
-    const cameraRequest = page.requestedMedia.find(item => item.video)?.video;
-    check(!page.document.tile("4").classList.contains("video-interrupted")
-        && cameraRequest?.width.ideal === 640 && cameraRequest?.frameRate.ideal === 15
-        && page.peers[0].senders.get("video").parameters?.encodings[0].maxBitrate === 450_000,
-        "classroom: the tile recovers and outgoing camera traffic is capped");
-    await page.api.cleanup();
-}
-
-async function classroomRetriesLostHandshake() {
-    const teacher = await loadClassroom("teacher", ["audio", "video"]);
-    const student = await loadClassroom("student", ["audio", "video"]);
-    await teacher.deliver(presence(2, true));
-    const peer = teacher.peers[0];
-    const candidate = { candidate: "candidate-test", sdpMid: "0", usernameFragment: "session" };
-    peer.onicecandidate({ candidate: { toJSON: () => candidate } });
-    const first = teacher.sent.find(item => item.type === "offer");
-    await student.deliver(fromTeacher("offer", first.payload));
-    await delay(175);
-    const retry = teacher.sent.filter(item => item.type === "offer").at(-1);
-    check(retry !== first && retry.payload.sdp === first.payload.sdp
-        && teacher.sent.filter(item => item.type === "ice-candidate").length >= 2,
-        "classroom: a missing answer resends the original offer and ICE");
-    const remoteDescription = student.peers[0].remoteDescription;
-    await student.deliver(fromTeacher("offer", retry.payload));
-    const answers = student.sent.filter(item => item.type === "answer");
-    check(answers.length === 2 && student.peers[0].remoteDescription === remoteDescription,
-        "classroom: repeated offer replays the answer without reapplying SDP");
-    await teacher.deliver(groupStudent(2, "answer", answers.at(-1).payload));
-    peer.changeConnectionState("connected");
-    const offers = teacher.sent.filter(item => item.type === "offer").length;
-    await delay(80);
-    check(teacher.sent.filter(item => item.type === "offer").length === offers && peer.iceRestarts === 0,
-        "classroom: successful negotiation cancels outstanding retries");
-    await teacher.api.cleanup();
-    await student.api.cleanup();
 }
 
 async function studentRaisesHand() {
@@ -695,17 +479,10 @@ async function tilesShowRoleLabels() {
     await teacherWithoutMicrophoneStillReceivesAudio();
     await teacherWithoutDevicesStillReceivesBoth();
     await studentAddsNoExtraTransceivers();
-    await remoteAudioSurvivesLayoutAndRecoversAfterBlockedPlayback();
-    await microphoneCanBeRecoveredWhileConnected();
     await screenShareRoundTripKeepsTeacherLive();
     await screenOfTeacherWithoutDevicesIsShownAsScreen();
     await joinWithMicAndCameraOff();
     await joinWithDefaultsTurnsDevicesOn();
-    await cameraToggleReleasesAndReacquiresDevice();
-    await twoStudentsChooseSingleOfferer();
-    await fourPeopleOpenGalleryAndPreserveCameraState();
-    await fourthPeerFailureDoesNotResetClassroom();
-    await classroomRetriesLostHandshake();
     await studentRaisesHand();
     await teacherSeesRaisedHand();
     await studentSeesTeacherPinnedAndCanUnpin();

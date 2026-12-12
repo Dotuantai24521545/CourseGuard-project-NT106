@@ -662,14 +662,6 @@ namespace CourseGuard.Frontend.Forms.Teacher
             this.InvokeIfRequired(() =>
             {
                 string eventName = e.EventName.ToLowerInvariant();
-                if (eventName == "mic-state")
-                {
-                    _isMicOn = e.Payload.TryGetProperty("enabled", out var enabled) && enabled.ValueKind == System.Text.Json.JsonValueKind.True;
-                    UpdateClassroomPresentation();
-                    if (e.Payload.TryGetProperty("unavailable", out var unavailable) && unavailable.ValueKind == System.Text.Json.JsonValueKind.True)
-                        SetLiveStatus("Không mở được mic. Kiểm tra thiết bị và quyền microphone trên Windows.");
-                    return;
-                }
                 if (eventName == "local-media-state")
                 {
                     _isMicOn = e.Payload.TryGetProperty("mic", out var micValue) && micValue.ValueKind == System.Text.Json.JsonValueKind.True;
@@ -1275,7 +1267,11 @@ namespace CourseGuard.Frontend.Forms.Teacher
         {
             if (_isWebRtcMediaActive && _webRtcHost != null && !_webRtcHost.IsDisposed)
             {
-                await _webRtcHost.SetMicEnabledAsync(!_isMicOn);
+                _isMicOn = !_isMicOn;
+                _btnMic.BackColor = _isMicOn ? AppColors.Warning : AppColors.AccentBlue;
+                UpdateClassroomPresentation();
+                await _webRtcHost.SetMicEnabledAsync(_isMicOn);
+                SafeAddEvent(_isMicOn ? "Đã bật mic WebRTC từ nút native." : "Đã tắt mic WebRTC từ nút native.");
                 return;
             }
 

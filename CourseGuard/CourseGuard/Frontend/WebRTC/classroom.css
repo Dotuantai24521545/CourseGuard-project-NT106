@@ -59,33 +59,9 @@ body {
 
 .main-stage {
     display: grid;
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
     grid-auto-rows: minmax(180px, 1fr);
     gap: 10px;
-    overflow: auto;
-    scrollbar-width: thin;
-}
-
-.main-stage[data-columns="2"] {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-.main-stage[data-columns="3"] {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-
-#resumeAudio {
-    position: fixed;
-    z-index: 4;
-    top: 12px;
-    left: 12px;
-    padding: 8px 12px;
-    color: var(--cg-text);
-    background: var(--cg-panel-2);
-    border: 1px solid var(--cg-border-strong);
-    border-radius: 8px;
-    font: inherit;
-    cursor: pointer;
 }
 
 .media-canvas.screen-share .main-stage,
@@ -152,7 +128,7 @@ body {
     height: 100%;
     min-height: 100%;
     display: block;
-    object-fit: contain;
+    object-fit: cover;
     background: #050611;
 }
 
@@ -184,9 +160,7 @@ body {
     border-radius: 16px;
 }
 
-.video-tile.camera-off video,
-.video-tile.video-waiting video,
-.video-tile.video-interrupted video {
+.video-tile.camera-off video {
     opacity: 0;
 }
 
@@ -236,13 +210,7 @@ body {
     white-space: nowrap;
 }
 
-.video-placeholder::after {
-    content: attr(data-status);
-    color: var(--cg-muted);
-    font-size: 0.85rem;
-}
-
-.video-tile:not(.camera-off):not(.video-waiting):not(.video-interrupted) .video-placeholder,
+.video-tile:not(.camera-off) .video-placeholder,
 .video-tile.screen .video-placeholder {
     display: none;
 }
@@ -349,11 +317,8 @@ body {
     }
 
     .main-stage {
+        grid-template-columns: 1fr;
         grid-auto-rows: minmax(160px, 1fr);
-    }
-
-    .main-stage[data-columns="3"] {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 
     .filmstrip .video-tile {
@@ -368,11 +333,5 @@ body {
         width: 100%;
         height: calc((100vh - 58px) / 6);
         min-height: 72px;
-    }
-}
-
-@media (max-width: 460px) {
-    .main-stage[data-columns] {
-        grid-template-columns: minmax(0, 1fr);
     }
 }
