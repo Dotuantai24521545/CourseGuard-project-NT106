@@ -845,8 +845,13 @@ namespace CourseGuard.Frontend.Forms.Teacher
             }
             SupabaseRealtimeChatService.Instance.OnChatChanged -= OnChatRealtimeChanged;
             SupabaseRealtimeChatService.Instance.Stop();
-            _tabCache?.Dispose();
             base.OnFormClosing(e);
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            _tabCache?.Dispose();
+            base.OnFormClosed(e);
         }
 
         private void OnChatRealtimeChanged(object? sender, ChatChangedEventArgs e)

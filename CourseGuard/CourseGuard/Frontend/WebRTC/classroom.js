@@ -65,7 +65,12 @@
         relayVideoTimer: null,
         relayVideoSource: null,
         relayCanvas: null,
-        relayAudioRecorder: null,
+        relayAudioCtx: null,
+        relayAudioSource: null,
+        relayAudioProcessor: null,
+        relayAudioTrackId: null,
+        relayPlaybackCtx: null,
+        relayPlayCursor: new Map(),
         lastPeerRoute: "",
         lastPeerRttMs: null,
         makingOffers: new Set(),
@@ -946,26 +951,67 @@
             }, RELAY_VIDEO_INTERVAL_MS);
         }
 
-        if (!state.relayAudioRecorder && state.localAudioTrack && typeof window?.MediaRecorder === "function") {
-            try {
-                const audioOnlyStream = new MediaStream([state.localAudioTrack]);
-                const recorder = new window.MediaRecorder(audioOnlyStream);
-                recorder.ondataavailable = async (event) => {
-                    if (!state.started || state.relayPeers.size === 0 || !state.micEnabled || !event?.data || event.data.size === 0) return;
-                    const buffer = await event.data.arrayBuffer();
-                    const bytes = new Uint8Array(buffer);
-                    let binary = "";
-                    for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
-                    const base64 = btoa(binary);
-                    for (const peerKey of state.relayPeers) {
-                        void state.signaling?.send("media-relay-audio", { a: base64, mime: recorder.mimeType || "audio/webm" }, peerKey);
-                    }
-                };
-                recorder.start(RELAY_AUDIO_TIMESLICE_MS);
-                state.relayAudioRecorder = recorder;
-            } catch {
-                // MediaRecorder may not be supported on headless/test environments.
-            }
+        ensureRelayAudioCapture();
+    }
+
+    function stopRelayAudioCapture() {
+        if (state.relayAudioProcessor) {
+            try { state.relayAudioProcessor.disconnect(); } catch { }
+            state.relayAudioProcessor.onaudioprocess = null;
+            state.relayAudioProcessor = null;
+        }
+        if (state.relayAudioSource) {
+            try { state.relayAudioSource.disconnect(); } catch { }
+            state.relayAudioSource = null;
+        }
+        if (state.relayAudioCtx) {
+            try { void state.relayAudioCtx.close?.(); } catch { }
+            state.relayAudioCtx = null;
+        }
+        state.relayAudioTrackId = null;
+    }
+
+    function ensureRelayAudioCapture() {
+        if (!state.started || state.relayPeers.size === 0 || !state.localAudioTrack) {
+            return;
+        }
+        const trackId = state.localAudioTrack.id || "audio-0";
+        if (state.relayAudioProcessor && state.relayAudioTrackId === trackId) {
+            return;
+        }
+        stopRelayAudioCapture();
+
+        const AudioCtx = window?.AudioContext || window?.webkitAudioContext;
+        if (typeof AudioCtx !== "function") return;
+        try {
+            const ctx = new AudioCtx({ sampleRate: 16000 });
+            const source = ctx.createMediaStreamSource(new MediaStream([state.localAudioTrack]));
+            const processor = ctx.createScriptProcessor(4096, 1, 1);
+            processor.onaudioprocess = (event) => {
+                if (!state.started || state.relayPeers.size === 0 || !state.micEnabled) return;
+                const input = event.inputBuffer.getChannelData(0);
+                const bytes = new Uint8Array(input.length * 2);
+                const view = new DataView(bytes.buffer);
+                for (let i = 0; i < input.length; i++) {
+                    const s = Math.max(-1, Math.min(1, input[i]));
+                    view.setInt16(i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+                }
+                let binary = "";
+                for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+                const base64 = btoa(binary);
+                const sr = ctx.sampleRate || 16000;
+                for (const peerKey of state.relayPeers) {
+                    void state.signaling?.send("media-relay-audio", { a: base64, sr }, peerKey);
+                }
+            };
+            source.connect(processor);
+            processor.connect(ctx.destination);
+            state.relayAudioCtx = ctx;
+            state.relayAudioSource = source;
+            state.relayAudioProcessor = processor;
+            state.relayAudioTrackId = trackId;
+        } catch {
+            stopRelayAudioCapture();
         }
     }
 
@@ -979,12 +1025,7 @@
             state.relayVideoSource = null;
         }
         state.relayCanvas = null;
-        if (state.relayAudioRecorder) {
-            try {
-                if (state.relayAudioRecorder.state !== "inactive") state.relayAudioRecorder.stop();
-            } catch { }
-            state.relayAudioRecorder = null;
-        }
+        stopRelayAudioCapture();
     }
 
     function captureLocalFrameDataUrl() {
@@ -1017,17 +1058,34 @@
     }
 
     function playRelayedAudioChunk(senderId, payload) {
-        if (!payload?.a || typeof Blob !== "function" || typeof URL?.createObjectURL !== "function") return;
+        if (!payload?.a) return;
+        const AudioCtx = window?.AudioContext || window?.webkitAudioContext;
+        if (typeof AudioCtx !== "function") return;
         try {
+            if (!state.relayPlaybackCtx) {
+                state.relayPlaybackCtx = new AudioCtx();
+            }
+            const ctx = state.relayPlaybackCtx;
+            if (ctx.state === "suspended") void ctx.resume?.();
             const binary = atob(payload.a);
             const bytes = new Uint8Array(binary.length);
             for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-            const blob = new Blob([bytes], { type: payload.mime || "audio/webm" });
-            const url = URL.createObjectURL(blob);
-            const audio = document.createElement("audio");
-            audio.src = url;
-            audio.onended = () => { try { URL.revokeObjectURL(url); } catch { } };
-            void audio.play?.()?.catch?.(() => { try { URL.revokeObjectURL(url); } catch { } });
+            const sampleCount = Math.floor(bytes.length / 2);
+            if (sampleCount === 0) return;
+            const sr = Number.isFinite(payload.sr) && payload.sr >= 8000 ? payload.sr : 16000;
+            const buffer = ctx.createBuffer(1, sampleCount, sr);
+            const channel = buffer.getChannelData(0);
+            const view = new DataView(bytes.buffer);
+            for (let i = 0; i < sampleCount; i++) {
+                channel[i] = view.getInt16(i * 2, true) / 32768;
+            }
+            const source = ctx.createBufferSource();
+            source.buffer = buffer;
+            source.connect(ctx.destination);
+            const prevCursor = state.relayPlayCursor.get(senderId) || 0;
+            const startAt = Math.max(ctx.currentTime + 0.02, prevCursor);
+            source.start(startAt);
+            state.relayPlayCursor.set(senderId, startAt + buffer.duration);
         } catch { }
     }
 
@@ -1310,6 +1368,8 @@
             }
 
             if (type === "screen-share-state") {
+                const senderRole = String(row.sender_role || row.payload?.r || "").toLowerCase();
+                if (senderRole && senderRole !== TEACHER_ROLE) return;
                 state.screenSharing = !!row.payload?.sharing;
                 state.currentScreenShareOwnerId = state.screenSharing ? senderId : null;
                 state.screenShareStreamId = state.screenSharing ? (row.payload?.streamId || null) : null;
@@ -1514,6 +1574,10 @@
                 post("log", { message: "Không kết nối được mic với một hoặc nhiều người trong lớp." });
         }
         if (state.localStream !== stream || state.micRequest !== request) return;
+        if (state.micEnabled && state.relayPeers.size > 0) {
+            ensureRelayAudioCapture();
+        }
+        updateMeetDock();
         post("mic-state", { enabled: state.micEnabled, unavailable: !!enabled && !track, fromTeacher });
         await state.signaling?.send("media-state", { m: state.micEnabled ? 1 : 0, c: state.cameraEnabled ? 1 : 0 });
     }
@@ -1720,10 +1784,18 @@
         state.localAudioTrack = null;
         state.screenTrack = null;
         state.screenStream = null;
+        stopRelayCaptureLoop();
+        state.relayPeers.clear();
+        state.relayPlayCursor.clear();
+        if (state.relayPlaybackCtx) {
+            try { void state.relayPlaybackCtx.close?.(); } catch { }
+            state.relayPlaybackCtx = null;
+        }
         state.participants.clear();
         state.remoteConnections.clear();
-        state.relayPeers.clear();
-        stopRelayCaptureLoop();
+        state.signalChains.clear();
+        state.pendingIceCandidates.clear();
+        state.makingOffers.clear();
         state.peers.clear();
         state.announcedPeerIds.clear();
         for (const timer of state.presenceTimers) {

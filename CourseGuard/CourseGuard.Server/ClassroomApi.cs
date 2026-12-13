@@ -14,7 +14,8 @@ internal sealed class ClassroomApi(TimeProvider? clock = null)
     internal const int CloseRoomClosed = 4001;
     private const int MaxConnectionsPerSession = 32;
     private const int MaxSignalsPerWindow = 400;
-    private const int MaxRelayMediaPerWindow = 400;
+    private const int MaxRelayMediaPerWindow = 1200;
+    private const int MaxPingPerWindow = 20;
     private const int MaxWebSocketPayloadBytes = 512 * 1024;
     private const int OutboundQueueCapacity = 512;
     // One classroom window opens two sockets: the WebRTC page (/classroom-relay) and the native form
@@ -140,7 +141,7 @@ internal sealed class ClassroomApi(TimeProvider? clock = null)
             if(self.CloseCode!=0&&socket.State==WebSocketState.Open)
                 await socket.CloseOutputAsync((WebSocketCloseStatus)self.CloseCode,self.CloseReason,ct);
         },ct);
-        DateTimeOffset checkedAt=DateTimeOffset.UtcNow,window=checkedAt;int signalCount=0,relayCount=0;
+        DateTimeOffset checkedAt=DateTimeOffset.UtcNow,window=checkedAt;int signalCount=0,relayCount=0,pingCount=0;
         try
         {
             var buffer=new byte[16384];
@@ -155,7 +156,7 @@ internal sealed class ClassroomApi(TimeProvider? clock = null)
                     ms.Write(buffer,0,result.Count);
                 }while(!result.EndOfMessage);
                 if(result.MessageType!=WebSocketMessageType.Text||self.CloseCode!=0)continue;
-                if(DateTimeOffset.UtcNow-window>TimeSpan.FromSeconds(10)){window=DateTimeOffset.UtcNow;signalCount=0;relayCount=0;}
+                if(DateTimeOffset.UtcNow-window>TimeSpan.FromSeconds(10)){window=DateTimeOffset.UtcNow;signalCount=0;relayCount=0;pingCount=0;}
                 if(DateTimeOffset.UtcNow-checkedAt>TimeSpan.FromSeconds(30))
                 {if(await Role(db,user,session,ct)!=role)return;checkedAt=DateTimeOffset.UtcNow;}
                 JsonObject? row;
@@ -164,6 +165,7 @@ internal sealed class ClassroomApi(TimeProvider? clock = null)
                 var type=row["signal_type"]?.ToString()??row["type"]?.ToString()??"";
                 if(type=="ping")
                 {
+                    if(++pingCount>MaxPingPerWindow)continue;
                     var pong=new JsonObject{["signal_type"]="pong",["ts"]=row["ts"]?.DeepClone()??DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()};
                     Forward(new[]{self},Encoding.UTF8.GetBytes(pong.ToJsonString()),dropOnFull:true);
                     continue;

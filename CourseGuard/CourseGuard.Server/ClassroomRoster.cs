@@ -118,5 +118,6 @@ internal static class ClassroomSignalRules
     public static bool IsTeacherOnly(string type) =>
         type.StartsWith("teacher-", StringComparison.OrdinalIgnoreCase)
         || type.Equals("room-full", StringComparison.OrdinalIgnoreCase)
+        || type.Equals("screen-share-state", StringComparison.OrdinalIgnoreCase)
         || type.Contains("CLOSE", StringComparison.OrdinalIgnoreCase);
 }

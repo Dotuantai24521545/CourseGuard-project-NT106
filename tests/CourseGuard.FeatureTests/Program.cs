@@ -5937,25 +5937,56 @@ Run("dashboard grid styler enables double buffering on DataGridView", () =>
 });
 Run("theme tokens unify light mode palette and tab cache reuses controls", () =>
 {
-    AssertTrue(ColorPalette.LightMode.Base != MetaTheme.Colors.FormBg, "ColorPalette.LightMode must return light base color, not dark MetaTheme");
-    AssertTrue(ColorPalette.LightMode.Base.GetBrightness() > 0.8f, "ColorPalette.LightMode.Base must be light");
+    bool prevDark = AppColors.IsDarkMode;
+    try
+    {
+        AppColors.IsDarkMode = true;
+        AssertTrue(ColorPalette.LightMode.Base != MetaTheme.Colors.FormBg, "ColorPalette.LightMode must return light base color, not dark MetaTheme");
+        AssertTrue(ColorPalette.LightMode.Base.GetBrightness() > 0.8f, "ColorPalette.LightMode.Base must be light");
 
-    using Panel host = new();
-    using DashboardTabCache cache = new(host);
-    int createdCount = 0;
-    UserControl tabA = cache.ShowCachedPage("A", () => { createdCount++; return new UserControl { Name = "A" }; });
-    UserControl tabB = cache.ShowCachedPage("B", () => { createdCount++; return new UserControl { Name = "B" }; });
-    UserControl tabA2 = cache.ShowCachedPage("A", () => { createdCount++; return new UserControl { Name = "A2" }; });
+        AppColors.IsDarkMode = false;
+        using Panel host = new();
+        using DashboardTabCache cache = new(host);
+        int createdCount = 0;
+        UserControl tabA = cache.ShowCachedPage("A", () => { createdCount++; return new UserControl { Name = "A" }; });
+        UserControl tabB = cache.ShowCachedPage("B", () => { createdCount++; return new UserControl { Name = "B" }; });
 
-    AssertEqual(2, createdCount);
-    AssertTrue(ReferenceEquals(tabA, tabA2), "DashboardTabCache must reuse cached UserControl instance");
-    AssertTrue(tabA.Visible && !tabB.Visible, "Only active cached tab should remain visible");
+        // Toggle theme while A is hidden; A should repaint lazily when activated again.
+        AppColors.IsDarkMode = true;
+        cache.OnThemeToggled();
+        UserControl tabA2 = cache.ShowCachedPage("A", () => { createdCount++; return new UserControl { Name = "A2" }; });
+        AssertEqual(2, createdCount);
+        AssertTrue(ReferenceEquals(tabA, tabA2), "DashboardTabCache must reuse cached UserControl instance");
+        AssertTrue(tabA.Visible && !tabB.Visible, "Only active cached tab should remain visible");
+        AssertEqual(AppColors.BgBase, tabA.BackColor);
+
+        // Transient page hides cached tabs and is disposed when returning to a cached tab.
+        UserControl transient = new() { Name = "Transient" };
+        cache.ShowTransientPage(transient);
+        AssertTrue(transient.Visible && !tabA.Visible, "Transient page should hide cached tab");
+        cache.ShowCachedPage("B", () => new UserControl());
+        AssertTrue(transient.IsDisposed, "Switching back to cached tab must dispose prior transient page");
+
+        // InvalidatePage disposes and forces recreation on next navigation.
+        cache.InvalidatePage("A");
+        AssertTrue(tabA.IsDisposed, "InvalidatePage must dispose evicted tab");
+
+        // BeginNavigationToken cancels previous navigation token.
+        CancellationToken token1 = cache.BeginNavigationToken();
+        CancellationToken token2 = cache.BeginNavigationToken();
+        AssertTrue(token1.IsCancellationRequested && !token2.IsCancellationRequested,
+            "BeginNavigationToken must cancel prior token");
+    }
+    finally
+    {
+        AppColors.IsDarkMode = prevDark;
+    }
 });
 Run("frontend contains zero emoji literals or escapes", () =>
 {
     string frontendDir = Path.Combine(RepoRoot(), "CourseGuard", "CourseGuard", "Frontend");
     var literalEmoji = new System.Text.RegularExpressions.Regex(@"[\u2300-\u23FF\u2600-\u27BF\u2B50-\u2B55\uFE0F]|[\uD83C-\uDBFF][\uDC00-\uDFFF]");
-    var escapeEmoji = new System.Text.RegularExpressions.Regex(@"\\u(?:2[367][0-9a-fA-F]{2}|D83[C-F]|FE0F)|\\U0001[0-9a-fA-F]{4}", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    var escapeEmoji = new System.Text.RegularExpressions.Regex(@"\\u(?:2[367B][0-9a-fA-F]{2}|D83[C-F]|FE0F)|\\u\{1[0-9a-fA-F]{4}\}|\\U0001[0-9a-fA-F]{4}|&#(?:x1[0-9a-fA-F]{4}|12[789]\d{3}|13\d{4});", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
     string[] exts = { ".cs", ".js", ".html", ".css" };
     var offenders = new List<string>();
     foreach (string file in Directory.EnumerateFiles(frontendDir, "*.*", SearchOption.AllDirectories))

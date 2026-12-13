@@ -54,14 +54,29 @@ namespace CourseGuard.Frontend.Forms.Teacher
             FormClosing += (_, _) => CleanupMonitorResources();
         }
 
+        private readonly object _wsSync = new();
+
         private void CleanupMonitorResources()
         {
             if (_cleanedUp)
                 return;
 
             _cleanedUp = true;
-            var ws = _ws;
-            _ws = null;
+            try
+            {
+                _cts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+
+            ClientWebSocket? ws;
+            lock (_wsSync)
+            {
+                ws = _ws;
+                _ws = null;
+            }
+
             if (ws != null && ws.State == WebSocketState.Open)
             {
                 string revertRateCommand = $"{_studentId}:3000";
@@ -82,15 +97,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
             }
             else
             {
-                ws?.Dispose();
-            }
-
-            try
-            {
-                _cts.Cancel();
-            }
-            catch (ObjectDisposedException)
-            {
+                try { ws?.Dispose(); } catch { }
             }
 
             _picture.Image?.Dispose();
@@ -137,22 +144,43 @@ namespace CourseGuard.Frontend.Forms.Teacher
                 relayUrl = CourseGuard.Backend.Config.AppEnvironment.GetOptional("RELAY_WS_URL") ?? "ws://localhost:8080/relay";
             }
 
-            while (!_cts.Token.IsCancellationRequested)
+            CancellationToken token;
+            try
             {
+                token = _cts.Token;
+            }
+            catch (ObjectDisposedException)
+            {
+                return;
+            }
+
+            while (!token.IsCancellationRequested && !_cleanedUp)
+            {
+                ClientWebSocket? activeSocket = null;
                 try
                 {
-                    _ws?.Dispose();
-                    _ws = new ClientWebSocket();
+                    var nextSocket = new ClientWebSocket();
+                    lock (_wsSync)
+                    {
+                        if (_cleanedUp || token.IsCancellationRequested)
+                        {
+                            nextSocket.Dispose();
+                            break;
+                        }
+                        _ws?.Dispose();
+                        _ws = nextSocket;
+                        activeSocket = nextSocket;
+                    }
 
                     SetStatus(useApi ? "Đang kết nối tới Server..." : "Đang kết nối tới Cloud Relay...");
                     if (useApi)
                     {
-                        await CourseGuard.Backend.Services.ServerApiClient.ConnectMonitorAsync(_ws, _examId, 0, _cts.Token);
+                        await CourseGuard.Backend.Services.ServerApiClient.ConnectMonitorAsync(activeSocket, _examId, 0, token);
                     }
                     else
                     {
                         string connectionUrl = $"{relayUrl}?role=teacher&examId={_examId}";
-                        await _ws.ConnectAsync(new Uri(connectionUrl), _cts.Token);
+                        await activeSocket.ConnectAsync(new Uri(connectionUrl), token);
                     }
                     SetStatus(useApi ? "Đã kết nối tới Server. Đang chờ camera học sinh..." : "Đã kết nối tới Cloud Relay. Đang chờ camera học sinh...");
 
@@ -160,7 +188,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
                     {
                         string requestRateCommand = $"{_studentId}:1000";
                         byte[] cmdBytes = System.Text.Encoding.UTF8.GetBytes(requestRateCommand);
-                        await _ws.SendAsync(new ArraySegment<byte>(cmdBytes), WebSocketMessageType.Text, true, _cts.Token);
+                        await activeSocket.SendAsync(new ArraySegment<byte>(cmdBytes), WebSocketMessageType.Text, true, token);
                     }
                     catch
                     {
@@ -169,12 +197,12 @@ namespace CourseGuard.Frontend.Forms.Teacher
 
                     var buffer = new byte[64 * 1024];
                     int maxPacketBytes = ScreenStreamProtocol.MaxFrameBytes + ScreenStreamProtocol.HeaderLength;
-                    while (_ws.State == WebSocketState.Open && !_cts.Token.IsCancellationRequested)
+                    while (activeSocket.State == WebSocketState.Open && !token.IsCancellationRequested && !_cleanedUp)
                     {
                         byte[]? message = await ScreenStreamProtocol.ReceiveBinaryMessageAsync(
-                            _ws,
+                            activeSocket,
                             buffer,
-                            _cts.Token,
+                            token,
                             maxPacketBytes);
                         if (message == null)
                             break;
@@ -185,13 +213,17 @@ namespace CourseGuard.Frontend.Forms.Teacher
                         }
                     }
                 }
-                catch (OperationCanceledException) when (_cts.Token.IsCancellationRequested)
+                catch (ObjectDisposedException)
+                {
+                    break;
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
                 {
                     break;
                 }
                 catch (Exception ex)
                 {
-                    if (_cts.Token.IsCancellationRequested) break;
+                    if (token.IsCancellationRequested || _cleanedUp) break;
                     SetStatus($"Lỗi kết nối: {ex.Message}. Đang kết nối lại...");
                     try
                     {
@@ -487,17 +519,24 @@ namespace CourseGuard.Frontend.Forms.Teacher
                 if (InvokeRequired)
                 {
                     Bitmap capturedFrame = frame;
-                    BeginInvoke(new MethodInvoker(() =>
-                    {
-                        if (IsDisposed)
-                        {
-                            capturedFrame.Dispose();
-                            return;
-                        }
-
-                        SetFrame(capturedFrame, e.FrameType);
-                    }));
                     frame = null;
+                    try
+                    {
+                        BeginInvoke(new MethodInvoker(() =>
+                        {
+                            if (IsDisposed)
+                            {
+                                capturedFrame.Dispose();
+                                return;
+                            }
+
+                            SetFrame(capturedFrame, e.FrameType);
+                        }));
+                    }
+                    catch
+                    {
+                        capturedFrame.Dispose();
+                    }
                 }
                 else
                 {

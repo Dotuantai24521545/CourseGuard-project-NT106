@@ -784,14 +784,22 @@ async function relaySignalingDropsStaleHandshakeSignalsWhileOffline() {
     sock1.readyState = FakeWebSocket.CLOSED;
     client.reconnectAttempts = 1;
     await client.send("offer", { type: "offer", sdp: "stale" }, "2");
+    await client.send("answer", { type: "answer", sdp: "stale" }, "2");
     await client.send("ice-candidate", { candidate: "c1" }, "2");
+    await client.send("participant-join", { n: "S" });
+    await client.send("participant-leave", { n: "S" });
+    await client.send("ping", { ts: 1 });
+    await client.send("media-relay-start", {}, "2");
+    await client.send("media-relay-stop", {}, "2");
     await client.send("media-relay-video", { f: "data:image/jpeg;base64,abc" }, "2");
     await client.send("media-state", { m: 0, c: 0 });
 
     const queuedTypes = client.pendingMessages.map((m) => JSON.parse(m).signal_type);
     await client.stop();
-    check(!queuedTypes.includes("offer") && !queuedTypes.includes("ice-candidate")
-        && !queuedTypes.includes("media-relay-video") && queuedTypes.includes("media-state"),
+    check(!queuedTypes.includes("offer") && !queuedTypes.includes("answer") && !queuedTypes.includes("ice-candidate")
+        && !queuedTypes.includes("participant-join") && !queuedTypes.includes("participant-leave") && !queuedTypes.includes("ping")
+        && !queuedTypes.includes("media-relay-start") && !queuedTypes.includes("media-relay-stop") && !queuedTypes.includes("media-relay-video")
+        && queuedTypes.includes("media-state"),
         "relay-signaling: drops stale handshake/ICE/relay messages while offline but keeps state updates",
         `queuedTypes=${JSON.stringify(queuedTypes)}`);
 }
@@ -816,11 +824,16 @@ async function mediaRelayFallbackActivatesOnIceFailureAndStopsOnRecovery() {
     }
 
     const relayStarted = page.sent.some((s) => s.type === "media-relay-start" && s.receiverId === "2");
+    // Malformed non-data:image URL must be ignored; valid frame renders relay-video.
+    page.deliver(fromStudent("media-relay-video", { f: "javascript:alert(1)" }));
     page.deliver(fromStudent("media-relay-video", { f: "data:image/jpeg;base64,testframe" }));
+    // Student spoofed screen-share-state must be ignored.
+    page.deliver(fromStudent("screen-share-state", { sharing: true, ownerId: "2" }));
     await delay(40);
     const tile = page.document.tile("2");
     const relayImg = tile?.querySelector(".relay-video");
     const hasRelayFrame = relayImg?.src === "data:image/jpeg;base64,testframe" && tile?.classList.contains("relay-active");
+    const spoofBlocked = !page.document.tile("teacher-screen");
 
     // Recover WebRTC connection -> relay mode stops cleanly.
     peer.connectionState = "connected";
@@ -829,9 +842,9 @@ async function mediaRelayFallbackActivatesOnIceFailureAndStopsOnRecovery() {
     const relayStopped = page.sent.some((s) => s.type === "media-relay-stop" && s.receiverId === "2");
     const relayCleared = !tile?.classList.contains("relay-active");
 
-    check(relayStarted && hasRelayFrame && relayStopped && relayCleared,
+    check(relayStarted && hasRelayFrame && spoofBlocked && relayStopped && relayCleared,
         "classroom: activates WebSocket media relay fallback on ICE failure and disables it when WebRTC connects",
-        `relayStarted=${relayStarted}, hasRelayFrame=${hasRelayFrame}, relayStopped=${relayStopped}, relayCleared=${relayCleared}`);
+        `relayStarted=${relayStarted}, hasRelayFrame=${hasRelayFrame}, spoofBlocked=${spoofBlocked}, relayStopped=${relayStopped}, relayCleared=${relayCleared}`);
 }
 
 (async () => {

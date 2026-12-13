@@ -21,16 +21,23 @@ namespace CourseGuard.Backend.Data
         private static readonly ConcurrentDictionary<string, byte> _ensuredSchemas = new(StringComparer.Ordinal);
         private static readonly ConcurrentDictionary<string, SemaphoreSlim> _schemaLocks = new(StringComparer.Ordinal);
 
-        private static void RunSchemaOnce(string key, Action ensureAction)
+        private static string BuildSchemaKey(NpgsqlConnection? connection, string key) =>
+            connection == null ? key : $"{connection.DataSource}|{connection.Database}|{key}";
+
+        private static string BuildSchemaKey(string? scope, string key) =>
+            string.IsNullOrEmpty(scope) ? key : $"{scope}|{key}";
+
+        private static void RunSchemaOnce(string key, Action ensureAction, string? scope)
         {
-            if (_ensuredSchemas.ContainsKey(key)) return;
-            var gate = _schemaLocks.GetOrAdd(key, _ => new SemaphoreSlim(1, 1));
+            string scopedKey = BuildSchemaKey(scope, key);
+            if (_ensuredSchemas.ContainsKey(scopedKey)) return;
+            var gate = _schemaLocks.GetOrAdd(scopedKey, _ => new SemaphoreSlim(1, 1));
             gate.Wait();
             try
             {
-                if (_ensuredSchemas.ContainsKey(key)) return;
+                if (_ensuredSchemas.ContainsKey(scopedKey)) return;
                 ensureAction();
-                _ensuredSchemas.TryAdd(key, 0);
+                _ensuredSchemas.TryAdd(scopedKey, 0);
             }
             finally
             {
@@ -38,16 +45,53 @@ namespace CourseGuard.Backend.Data
             }
         }
 
-        private static async Task RunSchemaOnceAsync(string key, Func<Task> ensureAction)
+        private static void RunSchemaOnce(string key, Action ensureAction, NpgsqlConnection? connection = null)
         {
-            if (_ensuredSchemas.ContainsKey(key)) return;
-            var gate = _schemaLocks.GetOrAdd(key, _ => new SemaphoreSlim(1, 1));
+            string scopedKey = BuildSchemaKey(connection, key);
+            if (_ensuredSchemas.ContainsKey(scopedKey)) return;
+            var gate = _schemaLocks.GetOrAdd(scopedKey, _ => new SemaphoreSlim(1, 1));
+            gate.Wait();
+            try
+            {
+                if (_ensuredSchemas.ContainsKey(scopedKey)) return;
+                ensureAction();
+                _ensuredSchemas.TryAdd(scopedKey, 0);
+            }
+            finally
+            {
+                gate.Release();
+            }
+        }
+
+        private static void RunSchemaIfReady(string key, Func<bool> ensureAction, NpgsqlConnection connection)
+        {
+            string scopedKey = BuildSchemaKey(connection, key);
+            if (_ensuredSchemas.ContainsKey(scopedKey)) return;
+            var gate = _schemaLocks.GetOrAdd(scopedKey, _ => new SemaphoreSlim(1, 1));
+            gate.Wait();
+            try
+            {
+                if (_ensuredSchemas.ContainsKey(scopedKey)) return;
+                if (ensureAction())
+                    _ensuredSchemas.TryAdd(scopedKey, 0);
+            }
+            finally
+            {
+                gate.Release();
+            }
+        }
+
+        private static async Task RunSchemaOnceAsync(string key, Func<Task> ensureAction, NpgsqlConnection? connection = null)
+        {
+            string scopedKey = BuildSchemaKey(connection, key);
+            if (_ensuredSchemas.ContainsKey(scopedKey)) return;
+            var gate = _schemaLocks.GetOrAdd(scopedKey, _ => new SemaphoreSlim(1, 1));
             await gate.WaitAsync().ConfigureAwait(false);
             try
             {
-                if (_ensuredSchemas.ContainsKey(key)) return;
+                if (_ensuredSchemas.ContainsKey(scopedKey)) return;
                 await ensureAction().ConfigureAwait(false);
-                _ensuredSchemas.TryAdd(key, 0);
+                _ensuredSchemas.TryAdd(scopedKey, 0);
             }
             finally
             {
@@ -105,7 +149,7 @@ namespace CourseGuard.Backend.Data
 
                 EnsureStudentProfileSchema(connection);
                 EnsureTeacherProfileSchema(connection);
-            });
+            }, connection);
         }
 
         private static void EnsureTeacherProfileSchema(NpgsqlConnection connection)
@@ -135,7 +179,7 @@ namespace CourseGuard.Backend.Data
 
                 using var command = new NpgsqlCommand(sql, connection);
                 command.ExecuteNonQuery();
-            });
+            }, connection);
         }
 
         private static UserModel ReadUser(NpgsqlDataReader reader, int tempPasswordExpiresAtIndex, int? avatarPathIndex = null)
@@ -215,7 +259,7 @@ namespace CourseGuard.Backend.Data
                     ALTER TABLE VIOLATIONS DROP CONSTRAINT IF EXISTS violations_user_id_fkey;
                     ALTER TABLE VIOLATIONS ADD CONSTRAINT violations_user_id_fkey FOREIGN KEY (user_id) REFERENCES USERS(id) ON DELETE CASCADE;", connection);
                 command.ExecuteNonQuery();
-            });
+            }, _connectionString);
         }
 
         // Updated direct query method to include all fields
@@ -482,7 +526,7 @@ namespace CourseGuard.Backend.Data
 
                 using var command = new NpgsqlCommand(sql, connection);
                 command.ExecuteNonQuery();
-            });
+            }, connection);
         }
 
         public StudentProfileModel? GetStudentProfile(int userId)
@@ -614,7 +658,7 @@ namespace CourseGuard.Backend.Data
 
                 using var command = new NpgsqlCommand(createTable, connection);
                 command.ExecuteNonQuery();
-            });
+            }, connection);
         }
 
         private static bool TableExists(NpgsqlConnection connection, string tableName)
@@ -635,7 +679,11 @@ namespace CourseGuard.Backend.Data
 
         private static void EnsureQuestionBankMetadataSchema(NpgsqlConnection connection)
         {
-            RunSchemaOnce("EnsureQuestionBankMetadataSchema", () => {
+            RunSchemaIfReady("EnsureQuestionBankMetadataSchema", () => {
+                bool hasAllTables = TableExists(connection, "exams")
+                    && TableExists(connection, "exam_questions")
+                    && TableExists(connection, "questions")
+                    && TableExists(connection, "violations");
                 if (TableExists(connection, "exams"))
                 {
                     using var examCommand = new NpgsqlCommand(@"
@@ -724,7 +772,8 @@ namespace CourseGuard.Backend.Data
                     using var violationCommand = new NpgsqlCommand(violationSql, connection);
                     violationCommand.ExecuteNonQuery();
                 }
-            });
+                return hasAllTables;
+            }, connection);
         }
 
         public int CountActiveEnrollments(int studentId)
@@ -1354,9 +1403,9 @@ namespace CourseGuard.Backend.Data
 
         private static void EnsureStudentHiddenResultsSchema(NpgsqlConnection connection)
         {
-            RunSchemaOnce("EnsureStudentHiddenResultsSchema", () => {
+            RunSchemaIfReady("EnsureStudentHiddenResultsSchema", () => {
                 if (!TableExists(connection, "users") || !TableExists(connection, "exam_attempts"))
-                    return;
+                    return false;
 
                 using var command = new NpgsqlCommand(@"
                     CREATE TABLE IF NOT EXISTS student_hidden_results (
@@ -1368,7 +1417,8 @@ namespace CourseGuard.Backend.Data
 
                     CREATE INDEX IF NOT EXISTS idx_student_hidden_results_student ON student_hidden_results(student_id);", connection);
                 command.ExecuteNonQuery();
-            });
+                return true;
+            }, connection);
         }
 
         public StudentExamReviewModel? GetStudentExamReview(int studentId, int attemptId)
@@ -1699,9 +1749,9 @@ namespace CourseGuard.Backend.Data
 
         private static void EnsureStudentExamTakingSchema(NpgsqlConnection connection)
         {
-            RunSchemaOnce("EnsureStudentExamTakingSchema", () => {
+            RunSchemaIfReady("EnsureStudentExamTakingSchema", () => {
                 if (!TableExists(connection, "exam_attempts") || !TableExists(connection, "exam_questions"))
-                    return;
+                    return false;
 
                 using var command = new NpgsqlCommand(@"
                     CREATE TABLE IF NOT EXISTS exam_attempt_answers (
@@ -1717,7 +1767,8 @@ namespace CourseGuard.Backend.Data
                     CREATE INDEX IF NOT EXISTS idx_exam_attempt_answers_attempt ON exam_attempt_answers(attempt_id);
                     CREATE INDEX IF NOT EXISTS idx_exam_attempt_answers_question ON exam_attempt_answers(exam_question_id);", connection);
                 command.ExecuteNonQuery();
-            });
+                return true;
+            }, connection);
         }
 
         private static int GetExistingInProgressAttempt(NpgsqlConnection connection, NpgsqlTransaction transaction, int studentId, int examId)
@@ -3212,7 +3263,7 @@ namespace CourseGuard.Backend.Data
                 {
                     // Bỏ qua lỗi phân quyền trong môi trường DB bị hạn chế
                 }
-            });
+            }, connection);
         }
 
         public List<ChatCourseModel> GetChatCoursesForUser(int userId)
@@ -4609,7 +4660,7 @@ namespace CourseGuard.Backend.Data
 
                 using var command = new NpgsqlCommand(sql, connection);
                 command.ExecuteNonQuery();
-            });
+            }, connection);
         }
 
         private static void EnsureAuditLogSchema(NpgsqlConnection connection)
@@ -4629,7 +4680,7 @@ namespace CourseGuard.Backend.Data
 
                 using var cmd = new NpgsqlCommand(sql, connection);
                 cmd.ExecuteNonQuery();
-            });
+            }, connection);
         }
 
         private static void EnsureLoginDailyStatsSchema(NpgsqlConnection connection)
@@ -4646,7 +4697,7 @@ namespace CourseGuard.Backend.Data
 
                 using var cmd = new NpgsqlCommand(sql, connection);
                 cmd.ExecuteNonQuery();
-            });
+            }, connection);
         }
 
         private static void UpsertTodayLoginStats(NpgsqlConnection connection)
@@ -5249,7 +5300,7 @@ namespace CourseGuard.Backend.Data
 
                 using var command = new NpgsqlCommand(sql, connection);
                 command.ExecuteNonQuery();
-            });
+            }, connection);
         }
 
         public int CreateDeadlineReminderNotification(
@@ -5752,7 +5803,7 @@ namespace CourseGuard.Backend.Data
 
                 using var command = new NpgsqlCommand(query, connection);
                 await command.ExecuteNonQueryAsync(cancellationToken);
-            }).ConfigureAwait(false);
+            }, connection).ConfigureAwait(false);
         }
 
         public async Task<int> LogAttendanceInAsync(int studentId, int sessionId, CancellationToken cancellationToken = default)

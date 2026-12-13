@@ -995,8 +995,13 @@ namespace CourseGuard.Frontend.Forms.Student
             _reminderService?.Dispose();
             SupabaseRealtimeChatService.Instance.OnChatChanged -= OnChatRealtimeChanged;
             SupabaseRealtimeChatService.Instance.Stop();
-            _tabCache?.Dispose();
             base.OnFormClosing(e);
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            _tabCache?.Dispose();
+            base.OnFormClosed(e);
         }
 
         private static string GetLocalIpAddress()

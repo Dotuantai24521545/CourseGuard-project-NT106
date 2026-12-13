@@ -22,6 +22,7 @@
             this.heartbeatTimer = null;
             this.lastRttMs = null;
             this.pendingMessages = [];
+            this.connectReject = null;
         }
 
         get senderId() {
@@ -53,6 +54,8 @@
 
             const socket = this.socket;
             this.socket = null;
+            this.connectReject?.(new Error("Đã dừng kết nối lớp học."));
+            this.connectReject = null;
             if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
                 socket.close(1000, "CourseGuard classroom leaving");
             }
@@ -114,6 +117,7 @@
             await new Promise((resolve, reject) => {
                 const socket = new WebSocket(url);
                 this.socket = socket;
+                this.connectReject = reject;
 
                 const timeoutId = window.setTimeout(() => {
                     reject(new Error("Máy chủ lớp học không phản hồi khi kết nối."));
@@ -132,6 +136,7 @@
                     this.everConnected = true;
                     this.started = true;
                     this.reconnectAttempts = 0;
+                    this.connectReject = null;
                     this.#startHeartbeat(socket);
                     this.log(isReconnect ? "Đã kết nối lại máy chủ lớp học." : "Đã kết nối máy chủ lớp học.");
                     this.#flushPendingMessages();
@@ -162,6 +167,7 @@
                     const wasOpen = this.started;
                     this.started = false;
                     this.#stopHeartbeat();
+                    this.connectReject = null;
                     if (this.manuallyStopped) {
                         return;
                     }

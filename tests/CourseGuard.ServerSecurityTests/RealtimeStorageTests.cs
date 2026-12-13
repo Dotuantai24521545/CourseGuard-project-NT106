@@ -99,16 +99,24 @@ static class RealtimeStorageTests
             "classroom: WebRTC broadcast only targets WebRTC sockets (never native sockets)");
         check(window.Targets(webrtc, 3, 6).SequenceEqual(new[] { "other-webrtc" }),
             "classroom: targeted WebRTC signal reaches only the receiver's WebRTC socket");
-        check(window.Targets(native, 3, null).SequenceEqual(new[] { "other-native" }),
+        check(window.Targets(webrtc, 3, 999).Count == 0,
+            "classroom: targeted WebRTC signal returns empty when receiver is absent");
+        var onlyNativePeer = Guid.NewGuid();
+        window.Add(onlyNativePeer, 7, 3, "user7-native", 32, channel: "native");
+        check(window.Targets(webrtc, 3, 7).Count == 0,
+            "classroom: targeted WebRTC signal does not cross into native channel of receiver");
+        check(window.InSession(3, channel: "webrtc").OrderBy(p => p).SequenceEqual(new[] { "other-webrtc", "webrtc" }),
+            "classroom: InSession with channel filter returns only that channel's sockets");
+        check(window.Targets(native, 3, null).OrderBy(p => p).SequenceEqual(new[] { "other-native", "user7-native" }),
             "classroom: native broadcast only targets native sockets");
         var webRtcReconnect = window.Add(Guid.NewGuid(), 5, 3, "webrtc-2", 32, channel: "webrtc");
         check(webRtcReconnect.Epoch > firstWebRtc.Epoch,
             "classroom: reconnecting advances the connection epoch");
         var nativeReconnect = window.Add(Guid.NewGuid(), 5, 3, "native-2", 32, channel: "native");
-        check(nativeReconnect.Replaced.SequenceEqual(new[] { "native" }) && window.InSession(3).OrderBy(p => p).SequenceEqual(new[] { "native-2", "other-native", "other-webrtc", "webrtc-2" }),
+        check(nativeReconnect.Replaced.SequenceEqual(new[] { "native" }) && window.InSession(3).OrderBy(p => p).SequenceEqual(new[] { "native-2", "other-native", "other-webrtc", "user7-native", "webrtc-2" }),
             "classroom: native reconnect replaces only the old native socket");
         check(!window.Remove(webrtc), "classroom: closing replaced WebRTC socket does not announce leave");
-        check(window.CloseSession(3).OrderBy(p => p).SequenceEqual(new[] { "native-2", "other-native", "other-webrtc", "webrtc-2" }),
+        check(window.CloseSession(3).OrderBy(p => p).SequenceEqual(new[] { "native-2", "other-native", "other-webrtc", "user7-native", "webrtc-2" }),
             "classroom: room close returns sockets of every channel");
 
         CloseSynchronization(check);
@@ -204,6 +212,7 @@ static class RealtimeStorageTests
         check(ClassroomSignalRules.IsTeacherOnly("teacher-kick") && ClassroomSignalRules.IsTeacherOnly("teacher-mute"), "classroom: teacher controls are teacher-only");
         check(ClassroomSignalRules.IsTeacherOnly("room-full"), "classroom: students cannot send room-full to eject others");
         check(ClassroomSignalRules.IsTeacherOnly("CLOSE_ROOM"), "classroom: close signals are teacher-only");
+        check(ClassroomSignalRules.IsTeacherOnly("screen-share-state"), "classroom: screen-share-state is teacher-only");
         check(!ClassroomSignalRules.IsTeacherOnly("offer") && !ClassroomSignalRules.IsTeacherOnly("participant-join"), "classroom: media negotiation open to students");
     }
 
@@ -279,6 +288,12 @@ static class RealtimeStorageTests
             "ice: managed TURN provider static credentials are used when WEBRTC_TURN_SECRET is absent");
         check(IceServerConfig.Build("stun:a:3478", "turn:t:80", null, 0, 0, 42, start, "relay-user", "relay-pass").Servers.All(s => !s.Urls.StartsWith("turn")),
             "ice: static TURN credentials are never issued without a valid user and session");
+        var secretWins = IceServerConfig.Build("stun:a:3478", "turn:t:3478", "shared-coturn-secret", 900, 15, 42, start, "static-u", "static-p");
+        check(secretWins.TurnExpiresAt != null && secretWins.Servers.Single(s => s.Urls.StartsWith("turn")).Username != "static-u",
+            "ice: WEBRTC_TURN_SECRET takes precedence over static credentials when both are provided");
+        var partialStatic = IceServerConfig.Build("stun:a:3478", "turn:t:80", null, 0, 15, 42, start, "only-user", null);
+        check(partialStatic.Servers.All(s => !s.Urls.StartsWith("turn")),
+            "ice: partial static TURN credentials emit no TURN servers");
     }
 
 }
