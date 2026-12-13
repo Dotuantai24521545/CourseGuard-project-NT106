@@ -779,6 +779,18 @@
                 return;
             }
             peer._courseGuardIceRestartCount = (peer._courseGuardIceRestartCount || 0) + 1;
+            // Retry this pair through TURN if the ordinary ICE attempts did not connect.
+            if (peer._courseGuardIceRestartCount === MAX_ICE_RESTARTS
+                && peer.getConfiguration?.().iceTransportPolicy === "all"
+                && state.config.iceServers.some(server => server.username && server.credential
+                    && server.urls.some(url => /^turns?:/i.test(url)))) {
+                try {
+                    peer.setConfiguration({ ...peer.getConfiguration(), iceTransportPolicy: "relay" });
+                    post("log", { message: `WebRTC peer=${key} retry via TURN` });
+                } catch (error) {
+                    post("log", { message: `WebRTC peer=${key} TURN policy unavailable: ${error.name}` });
+                }
+            }
             peer.restartIce();
             void makeOffer(key).catch(error => post("log", { message: `ICE restart failed for ${key}: ${error.message}` }));
         }, timeout);

@@ -749,10 +749,15 @@ async function newerConnectionEpochResetsPeerAndIgnoresStaleLeave() {
 }
 
 async function iceRestartRetriesMoreThanOnceOnRepeatedFailure() {
-    const page = await loadClassroom("teacher", ["audio", "video"]);
+    const page = await loadClassroom("teacher", ["audio", "video"], {
+        iceServers: [{ urls: ["turn:relay.example:3478"], username: "test", credential: "test" }]
+    });
     page.deliver(fromStudent("participant-join", { n: "S", r: "student", c: 1, m: 1 }));
     await delay(120);
     const peer = page.peers[0];
+    let policy = "all";
+    peer.getConfiguration = () => ({ iceTransportPolicy: policy });
+    peer.setConfiguration = (config) => { policy = config.iceTransportPolicy; };
     let restartCalls = 0;
     peer.restartIce = () => { restartCalls++; };
     page.deliver(fromStudent("answer", { type: "answer", sdp: "answer-1" }));
@@ -769,9 +774,14 @@ async function iceRestartRetriesMoreThanOnceOnRepeatedFailure() {
     peer.onconnectionstatechange?.();
     await delay(100);
 
-    check(restartCalls >= 2,
-        "classroom: watchPeerConnection retries ICE restart more than once when connection keeps failing",
-        `restartCalls=${restartCalls}`);
+    check(restartCalls === 2 && policy === "all",
+        "classroom: first two ICE restart attempts keep the default policy");
+    page.deliver(fromStudent("answer", { type: "answer", sdp: "answer-3" }));
+    await delay(80);
+    peer.onconnectionstatechange?.();
+    await delay(100);
+    check(restartCalls === 3 && policy === "relay",
+        "classroom: final ICE restart automatically uses the room's TURN server");
 }
 
 async function relaySignalingDropsStaleHandshakeSignalsWhileOffline() {

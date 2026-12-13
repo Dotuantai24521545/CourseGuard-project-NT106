@@ -1007,7 +1007,8 @@ namespace CourseGuard.Backend.Data
             command.Parameters.AddWithValue("@teacher_id", teacherId);
             command.Parameters.AddWithValue("@session_id", sessionId);
             command.Parameters.AddWithValue("@is_opened", isOpened);
-            command.Parameters.AddWithValue("@meeting_link", string.IsNullOrWhiteSpace(meetingLink) ? DBNull.Value : meetingLink);
+            command.Parameters.AddWithValue("@meeting_link", NpgsqlTypes.NpgsqlDbType.Text,
+                string.IsNullOrWhiteSpace(meetingLink) ? DBNull.Value : meetingLink);
 
             return await command.ExecuteNonQueryAsync() > 0;
         }
