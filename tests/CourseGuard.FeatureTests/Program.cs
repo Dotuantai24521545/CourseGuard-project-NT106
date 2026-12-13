@@ -5576,15 +5576,11 @@ Run("fire and forget safe live owner uses begin invoke and swallows reporter exc
     AssertTrue(capturedException is InvalidOperationException, "reported exception should be captured");
 });
 
-Run("table grid border token is opaque in both themes", () =>
+Run("table grid border token is opaque in light mode", () =>
 {
     AppColors.IsDarkMode = true;
+    AssertTrue(!AppColors.IsDarkMode, "AppColors.IsDarkMode must remain false (Light Mode only)");
     AssertEqual(255, AppColors.GridBorder.A);
-
-    AppColors.IsDarkMode = false;
-    AssertEqual(255, AppColors.GridBorder.A);
-
-    AppColors.IsDarkMode = true;
 });
 
 Run("vietnam time formatter does not offset database local timestamps", () =>
@@ -5935,51 +5931,100 @@ Run("dashboard grid styler enables double buffering on DataGridView", () =>
     AssertTrue(prop != null, "DataGridView.DoubleBuffered property must exist");
     AssertTrue((bool)(prop!.GetValue(grid) ?? false), "DashboardGridStyler.Apply must enable DoubleBuffered");
 });
-Run("theme tokens unify light mode palette and tab cache reuses controls", () =>
+Run("theme tokens enforce light mode only and tab cache reuses controls", () =>
 {
-    bool prevDark = AppColors.IsDarkMode;
-    try
+    AppColors.IsDarkMode = true;
+    AssertTrue(!AppColors.IsDarkMode, "Dark Mode must remain disabled");
+    AssertEqual(ColorPalette.LightMode.Base, MetaTheme.Colors.FormBg);
+    AssertEqual(ColorPalette.LightMode.Base, ColorPalette.DarkMode.Base);
+    AssertEqual(ColorPalette.LightMode.Secondary, ColorPalette.DarkMode.Secondary);
+    AssertTrue(ColorPalette.LightMode.Base.GetBrightness() > 0.8f, "ColorPalette.LightMode.Base must be light");
+
+    string topbarSource = File.ReadAllText(Path.Combine(RepoRoot(), "CourseGuard", "CourseGuard", "Frontend", "Theme", "TopbarPanel.cs"));
+    AssertTrue(!topbarSource.Contains("DrawThemeIcon") && !topbarSource.Contains("Chuyển sang Dark"),
+        "TopbarPanel must not render any Dark Mode toggle button");
+
+    using Panel host = new();
+    using DashboardTabCache cache = new(host);
+    int createdCount = 0;
+    UserControl tabA = cache.ShowCachedPage("A", () => { createdCount++; return new UserControl { Name = "A" }; });
+    UserControl tabB = cache.ShowCachedPage("B", () => { createdCount++; return new UserControl { Name = "B" }; });
+
+    cache.OnThemeToggled();
+    UserControl tabA2 = cache.ShowCachedPage("A", () => { createdCount++; return new UserControl { Name = "A2" }; });
+    AssertEqual(2, createdCount);
+    AssertTrue(ReferenceEquals(tabA, tabA2), "DashboardTabCache must reuse cached UserControl instance");
+    AssertTrue(tabA.Visible && !tabB.Visible, "Only active cached tab should remain visible");
+    AssertEqual(AppColors.BgBase, tabA.BackColor);
+
+    // Transient page hides cached tabs and is disposed when returning to a cached tab.
+    UserControl transient = new() { Name = "Transient" };
+    cache.ShowTransientPage(transient);
+    AssertTrue(transient.Visible && !tabA.Visible, "Transient page should hide cached tab");
+    cache.ShowCachedPage("B", () => new UserControl());
+    AssertTrue(transient.IsDisposed, "Switching back to cached tab must dispose prior transient page");
+
+    // InvalidatePage disposes and forces recreation on next navigation.
+    cache.InvalidatePage("A");
+    AssertTrue(tabA.IsDisposed, "InvalidatePage must dispose evicted tab");
+
+    // BeginNavigationToken cancels previous navigation token.
+    CancellationToken token1 = cache.BeginNavigationToken();
+    CancellationToken token2 = cache.BeginNavigationToken();
+    AssertTrue(token1.IsCancellationRequested && !token2.IsCancellationRequested,
+        "BeginNavigationToken must cancel prior token");
+});
+Run("checkbox grids keep ReadOnly false after DashboardGridStyler.Apply", () =>
+{
+    using DataGridView readOnlyGrid = new();
+    readOnlyGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Text" });
+    DashboardGridStyler.Apply(readOnlyGrid);
+    AssertTrue(readOnlyGrid.ReadOnly, "Normal grid without checkboxes remains ReadOnly");
+
+    using DataGridView checkboxGrid = new();
+    checkboxGrid.Columns.Add(new DataGridViewCheckBoxColumn { Name = "Select", ReadOnly = true });
+    checkboxGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Cau hoi", ReadOnly = true });
+    checkboxGrid.ReadOnly = true;
+    checkboxGrid.SelectionMode = DataGridViewSelectionMode.CellSelect;
+    DashboardGridStyler.Apply(checkboxGrid);
+    AssertTrue(!checkboxGrid.ReadOnly, "DashboardGridStyler.Apply must reset ReadOnly=false when checkbox column exists");
+    AssertTrue(!checkboxGrid.Columns["Select"]!.ReadOnly, "Select checkbox column must be reset to ReadOnly=false");
+    AssertTrue(checkboxGrid.Columns["Cau hoi"]!.ReadOnly, "Text column must stay ReadOnly=true");
+
+    using DataGridView editableTaggedGrid = new() { Tag = "editable", ReadOnly = true };
+    DashboardGridStyler.Apply(editableTaggedGrid);
+    AssertTrue(!editableTaggedGrid.ReadOnly, "Grid tagged editable must stay ReadOnly=false before columns are added");
+});
+Run("course detail scroll helper enables AutoScroll and mouse wheel scrolling", () =>
+{
+    AssertTrue(!MouseWheelScrollHelper.ScrollByDelta(null, -120), "Null container must safely return false");
+
+    using Panel container = new() { Size = new System.Drawing.Size(320, 140) };
+    Label childLabel = new() { Location = new System.Drawing.Point(8, 8), Size = new System.Drawing.Size(280, 320), Text = "Course info" };
+    container.Controls.Add(childLabel);
+    container.AutoScrollMinSize = new System.Drawing.Size(0, 340);
+    container.AutoScroll = false;
+    AssertTrue(!MouseWheelScrollHelper.ScrollByDelta(container, -120), "AutoScroll=false must not scroll");
+    MouseWheelScrollHelper.Enable(container);
+    AssertTrue(container.AutoScroll, "MouseWheelScrollHelper.Enable must enable AutoScroll");
+    AssertTrue(!MouseWheelScrollHelper.ScrollByDelta(container, 0), "Zero delta must return false");
+    container.CreateControl();
+    bool scrolledDown = MouseWheelScrollHelper.ScrollByDelta(container, -120);
+    AssertTrue(scrolledDown && (-container.AutoScrollPosition.Y > 0 || container.VerticalScroll.Value > 0),
+        "ScrollByDelta negative delta must scroll down");
+    bool scrolledUp = MouseWheelScrollHelper.ScrollByDelta(container, 120);
+    AssertTrue(scrolledUp, "ScrollByDelta positive delta must scroll back up");
+
+    foreach (string relPath in new[]
     {
-        AppColors.IsDarkMode = true;
-        AssertTrue(ColorPalette.LightMode.Base != MetaTheme.Colors.FormBg, "ColorPalette.LightMode must return light base color, not dark MetaTheme");
-        AssertTrue(ColorPalette.LightMode.Base.GetBrightness() > 0.8f, "ColorPalette.LightMode.Base must be light");
-
-        AppColors.IsDarkMode = false;
-        using Panel host = new();
-        using DashboardTabCache cache = new(host);
-        int createdCount = 0;
-        UserControl tabA = cache.ShowCachedPage("A", () => { createdCount++; return new UserControl { Name = "A" }; });
-        UserControl tabB = cache.ShowCachedPage("B", () => { createdCount++; return new UserControl { Name = "B" }; });
-
-        // Toggle theme while A is hidden; A should repaint lazily when activated again.
-        AppColors.IsDarkMode = true;
-        cache.OnThemeToggled();
-        UserControl tabA2 = cache.ShowCachedPage("A", () => { createdCount++; return new UserControl { Name = "A2" }; });
-        AssertEqual(2, createdCount);
-        AssertTrue(ReferenceEquals(tabA, tabA2), "DashboardTabCache must reuse cached UserControl instance");
-        AssertTrue(tabA.Visible && !tabB.Visible, "Only active cached tab should remain visible");
-        AssertEqual(AppColors.BgBase, tabA.BackColor);
-
-        // Transient page hides cached tabs and is disposed when returning to a cached tab.
-        UserControl transient = new() { Name = "Transient" };
-        cache.ShowTransientPage(transient);
-        AssertTrue(transient.Visible && !tabA.Visible, "Transient page should hide cached tab");
-        cache.ShowCachedPage("B", () => new UserControl());
-        AssertTrue(transient.IsDisposed, "Switching back to cached tab must dispose prior transient page");
-
-        // InvalidatePage disposes and forces recreation on next navigation.
-        cache.InvalidatePage("A");
-        AssertTrue(tabA.IsDisposed, "InvalidatePage must dispose evicted tab");
-
-        // BeginNavigationToken cancels previous navigation token.
-        CancellationToken token1 = cache.BeginNavigationToken();
-        CancellationToken token2 = cache.BeginNavigationToken();
-        AssertTrue(token1.IsCancellationRequested && !token2.IsCancellationRequested,
-            "BeginNavigationToken must cancel prior token");
-    }
-    finally
+        Path.Combine("CourseGuard", "CourseGuard", "Frontend", "UserControls", "Student", "UC_CourseList.cs"),
+        Path.Combine("CourseGuard", "CourseGuard", "Frontend", "UserControls", "Student", "UC_MyCourses.cs"),
+        Path.Combine("CourseGuard", "CourseGuard", "Frontend", "UserControls", "Teacher", "UC_TeacherCourses.cs"),
+        Path.Combine("CourseGuard", "CourseGuard", "Frontend", "Forms", "Admin", "CourseManageModal.cs")
+    })
     {
-        AppColors.IsDarkMode = prevDark;
+        string src = File.ReadAllText(Path.Combine(RepoRoot(), relPath));
+        AssertTrue(src.Contains("MouseWheelScrollHelper.Enable"), $"{relPath} must wire MouseWheelScrollHelper.Enable");
     }
 });
 Run("frontend contains zero emoji literals or escapes", () =>
