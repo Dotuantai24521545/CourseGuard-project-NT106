@@ -134,13 +134,13 @@ namespace CourseGuard.Frontend.Forms.Teacher
                 Dock = DockStyle.Fill,
                 ColumnCount = 2,
                 RowCount = 3,
-                Padding = new Padding(18),
+                Padding = new Padding(8),
                 BackColor = AppColors.BgBase
             };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 0));
-            root.RowStyles.Add(new RowStyle(SizeType.Percent, 76));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 120));
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 0));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 0));
             Controls.Add(root);
 
@@ -148,8 +148,8 @@ namespace CourseGuard.Frontend.Forms.Teacher
             {
                 Dock = DockStyle.Fill,
                 BackColor = Color.Black,
-                Padding = new Padding(14),
-                Margin = new Padding(0, 0, 14, 14)
+                Padding = Padding.Empty,
+                Margin = Padding.Empty
             };
             root.Controls.Add(stage, 0, 0);
             root.SetColumnSpan(stage, 2);
@@ -349,7 +349,8 @@ namespace CourseGuard.Frontend.Forms.Teacher
                 Dock = DockStyle.Fill,
                 BackColor = AppColors.BgCard,
                 Padding = new Padding(16, 12, 16, 12),
-                Margin = new Padding(0, 0, 14, 14)
+                Margin = new Padding(0, 0, 14, 14),
+                Visible = false
             };
             root.Controls.Add(controlBar, 0, 1);
             root.SetColumnSpan(controlBar, 2);
@@ -668,6 +669,10 @@ namespace CourseGuard.Frontend.Forms.Teacher
                     if (string.Equals(action, "leave", StringComparison.OrdinalIgnoreCase))
                     {
                         _ = RequestEndClassCloseAsync();
+                    }
+                    else if (string.Equals(action, "toggle-chat", StringComparison.OrdinalIgnoreCase))
+                    {
+                        ToggleChatDialog();
                     }
                     else if (string.Equals(action, "copy-room", StringComparison.OrdinalIgnoreCase)
                         && e.Payload.TryGetProperty("roomCode", out var codeEl))

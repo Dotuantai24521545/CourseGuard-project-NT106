@@ -58,6 +58,7 @@ class FakeElement {
     get srcObject() { return this._src; }
     set srcObject(value) { this._src = value; this.paused = !(value && this.autoplay); }
     addEventListener(type, handler) { this.listeners[type] = handler; }
+    setAttribute() { }
     click() { this.listeners.click?.({ stopPropagation() { } }); }
     play() { this.paused = false; return Promise.resolve(); }
     pause() { this.paused = true; }
@@ -88,7 +89,8 @@ function fakeDocument() {
         mediaCanvas: new FakeElement("div", true),
         mainStage: new FakeElement("div", true),
         filmstrip: new FakeElement("div", true),
-        resumeAudio: new FakeElement("button", true)
+        resumeAudio: new FakeElement("button", true),
+        btnDockChat: new FakeElement("button", true)
     };
     roots.resumeAudio.hidden = true;
     const body = new FakeElement("body", true);
@@ -112,6 +114,7 @@ function fakeDocument() {
             created.push(element);
             return element;
         },
+        createElementNS: (_ns, tag) => new FakeElement(tag),
         roots,
         tile: (key) => [...created].reverse().find((e) => e.tagName === "ARTICLE" && e.dataset.peerId === key) || null
     };
@@ -868,6 +871,25 @@ async function mediaRelayFallbackActivatesOnStalledConnectingPeer() {
         `relayStarted=${relayStarted}, relayStopped=${relayStopped}`);
 }
 
+async function dockHasChatIconWithoutRoomOrRelayText() {
+    const html = fs.readFileSync(path.join(__dirname, "../../CourseGuard/CourseGuard/Frontend/WebRTC/classroom.html"), "utf8");
+    const hasNoExtras = !html.includes("meetRoomCode")
+        && !html.includes("btnCopyRoom")
+        && !html.includes("meetNetBadge")
+        && !html.includes("meetParticipantCount")
+        && html.includes("btnDockChat");
+
+    const page = await loadClassroom("student", ["audio", "video"]);
+    page.document.roots.btnDockChat.click();
+    const postedChatAction = page.events.some((m) => m.type === "classroom-event" && m.event === "meet-action" && m.action === "toggle-chat");
+    const hasSvg = page.document.roots.btnDockChat.children.some((c) => String(c.tagName || "").toUpperCase() === "SVG");
+    await page.api.cleanup();
+
+    check(hasNoExtras && postedChatAction && hasSvg,
+        "classroom: compact dock renders chat icon without room/relay labels and posts toggle-chat",
+        `hasNoExtras=${hasNoExtras}, postedChatAction=${postedChatAction}, hasSvg=${hasSvg}`);
+}
+
 (async () => {
     await overlappingOffersAndCandidates();
     await teacherWithoutMicrophoneStillReceivesAudio();
@@ -895,6 +917,7 @@ async function mediaRelayFallbackActivatesOnStalledConnectingPeer() {
     await relaySignalingDropsStaleHandshakeSignalsWhileOffline();
     await mediaRelayFallbackActivatesOnIceFailureAndStopsOnRecovery();
     await mediaRelayFallbackActivatesOnStalledConnectingPeer();
+    await dockHasChatIconWithoutRoomOrRelayText();
     console.log(failed ? `RESULT: ${failed} failed.` : "RESULT: all classroom page tests passed.");
     process.exit(failed ? 1 : 0);
 })();

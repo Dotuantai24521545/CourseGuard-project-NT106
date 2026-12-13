@@ -33,14 +33,11 @@
     const mainStage = document.getElementById("mainStage");
     const filmstrip = document.getElementById("filmstrip");
     const resumeAudioButton = document.getElementById("resumeAudio");
-    const meetRoomCodeEl = document.getElementById("meetRoomCode");
-    const btnCopyRoom = document.getElementById("btnCopyRoom");
-    const meetNetBadgeEl = document.getElementById("meetNetBadge");
-    const meetParticipantCountEl = document.getElementById("meetParticipantCount");
     const btnDockMic = document.getElementById("btnDockMic");
     const btnDockCam = document.getElementById("btnDockCam");
     const btnDockHand = document.getElementById("btnDockHand");
     const btnDockScreen = document.getElementById("btnDockScreen");
+    const btnDockChat = document.getElementById("btnDockChat");
     const btnDockLeave = document.getElementById("btnDockLeave");
 
     const state = {
@@ -191,6 +188,7 @@
         camOff: "M21 6.5l-4 4V7a1 1 0 0 0-1-1H9.82L21 17.18V6.5zM3.27 2L2 3.27 4.73 6H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h12c.21 0 .39-.08.54-.18L19.73 21 21 19.73 3.27 2z",
         hand: "M21 7c0-.83-.67-1.5-1.5-1.5S18 6.17 18 7v4h-1V3.5C17 2.67 16.33 2 15.5 2S14 2.67 14 3.5V11h-1V2.5C13 1.67 12.33 1 11.5 1S10 1.67 10 2.5V11H9V4.5C9 3.67 8.33 3 7.5 3S6 3.67 6 4.5v10.09l-2.4-2.4a1.5 1.5 0 0 0-2.12 2.12l4.94 4.94A4 4 0 0 0 9.24 20.5H17a4 4 0 0 0 4-4V7z",
         screen: "M21 3H3c-1.11 0-2 .89-2 2v12a2 2 0 0 0 2 2h5v2h8v-2h5c1.1 0 2-.9 2-2V5a2 2 0 0 0-2-2zm0 14H3V5h18v12zm-9-9l-4 4h3v4h2v-4h3l-4-4z",
+        chat: "M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H6l-2 2V4h16v12z",
         leave: "M12 9c-1.6 0-3.15.25-4.6.72v3.1c0 .39-.23.74-.56.9-.98.49-1.87 1.12-2.66 1.85-.18.18-.43.28-.7.28-.28 0-.53-.11-.71-.29L.29 13.08a.956.956 0 0 1 0-1.36C3.35 8.68 7.45 7 12 7s8.65 1.68 11.71 4.72c.18.18.29.43.29.71 0 .28-.11.53-.29.71l-2.48 2.48c-.18.18-.43.29-.71.29-.27 0-.52-.11-.7-.28-.79-.74-1.69-1.36-2.67-1.85-.33-.16-.56-.5-.56-.9v-3.1C15.15 9.25 13.6 9 12 9z"
     };
 
@@ -202,12 +200,6 @@
     }
 
     function updateMeetDock() {
-        if (meetRoomCodeEl && state.config?.sessionId) {
-            meetRoomCodeEl.textContent = `Phòng #${state.config.sessionId}`;
-        }
-        if (meetParticipantCountEl) {
-            meetParticipantCountEl.textContent = `${state.participants.size + 1} người`;
-        }
         if (btnDockMic) {
             setButtonSvg(btnDockMic, state.micEnabled ? SVG_PATHS.micOn : SVG_PATHS.micOff);
             btnDockMic.classList.toggle("off", !state.micEnabled);
@@ -226,22 +218,11 @@
             btnDockScreen.classList.toggle("hidden", !isTeacher());
             btnDockScreen.classList.toggle("active", state.screenSharing);
         }
+        if (btnDockChat) {
+            setButtonSvg(btnDockChat, SVG_PATHS.chat);
+        }
         if (btnDockLeave) {
             setButtonSvg(btnDockLeave, SVG_PATHS.leave);
-        }
-        if (meetNetBadgeEl) {
-            const hasRelay = state.relayPeers.size > 0;
-            meetNetBadgeEl.classList.toggle("relay", hasRelay);
-            const rttText = typeof state.lastPeerRttMs === "number" && state.lastPeerRttMs >= 0
-                ? ` (${state.lastPeerRttMs}ms)`
-                : typeof state.signaling?.lastRttMs === "number" ? ` (${state.signaling.lastRttMs}ms)` : "";
-            if (hasRelay) {
-                meetNetBadgeEl.textContent = `Relay Fallback${rttText}`;
-            } else if (state.lastPeerRoute) {
-                meetNetBadgeEl.textContent = `${state.lastPeerRoute}${rttText}`;
-            } else if (state.started) {
-                meetNetBadgeEl.textContent = `Đã kết nối${rttText}`;
-            }
         }
     }
 
@@ -1877,19 +1858,8 @@
     btnDockCam?.addEventListener("click", () => void setCameraEnabled(!state.cameraEnabled));
     btnDockHand?.addEventListener("click", () => void setHandRaised(!state.handRaised));
     btnDockScreen?.addEventListener("click", () => void toggleScreenShare());
+    btnDockChat?.addEventListener("click", () => post("meet-action", { action: "toggle-chat" }));
     btnDockLeave?.addEventListener("click", () => post("meet-action", { action: "leave" }));
-    btnCopyRoom?.addEventListener("click", () => {
-        const roomCode = state.config?.sessionId ? String(state.config.sessionId) : "";
-        if (!roomCode) return;
-        try {
-            void navigator.clipboard?.writeText?.(roomCode);
-        } catch { }
-        post("meet-action", { action: "copy-room", roomCode });
-        if (btnCopyRoom) {
-            btnCopyRoom.textContent = "Đã chép";
-            window.setTimeout(() => { if (btnCopyRoom) btnCopyRoom.textContent = "Sao chép mã"; }, 1800);
-        }
-    });
 
     window.CourseGuardWebRtcClassroom = {
         start,
