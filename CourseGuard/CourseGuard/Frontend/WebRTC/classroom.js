@@ -872,8 +872,9 @@
 
     function queueIceCandidate(key, candidatePayload) {
         const queue = state.pendingIceCandidates.get(key) || [];
-        if (queue.length >= MAX_REPLAY_CANDIDATES || queue.some(candidate =>
-            candidate.candidate === candidatePayload.candidate && candidate.sdpMid === candidatePayload.sdpMid)) return;
+        if (queue.some(candidate =>
+            candidate.candidate === candidatePayload.candidate && candidate.sdpMid === candidatePayload.sdpMid &&
+            candidate.usernameFragment === candidatePayload.usernameFragment)) return;
         queue.push(candidatePayload);
         state.pendingIceCandidates.set(key, queue);
     }

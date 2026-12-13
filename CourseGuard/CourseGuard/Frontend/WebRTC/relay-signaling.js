@@ -94,8 +94,9 @@
             if (this.manuallyStopped) {
                 return;
             }
-            // A reconnect builds fresh peer connections and announces presence again.
-            if (["offer", "answer", "ice-candidate", "participant-join", "participant-leave"].includes(type)) return;
+            // Before the first open, retain handshake messages for the original peers.
+            // On reconnect the classroom creates fresh peers, so their old SDP and ICE are stale.
+            if (this.everConnected && ["offer", "answer", "ice-candidate", "participant-join", "participant-leave"].includes(type)) return;
             this.pendingMessages.push(message);
             // While a reconnect is scheduled, queue only: a second parallel connect would open a duplicate socket.
             if (this.reconnectAttempts === 0 && (!this.socket || this.socket.readyState === WebSocket.CLOSED)) {
