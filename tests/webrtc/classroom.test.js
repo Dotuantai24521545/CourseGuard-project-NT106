@@ -873,6 +873,10 @@ async function mediaRelayFallbackActivatesOnStalledConnectingPeer() {
 
 async function dockHasChatIconWithoutRoomOrRelayText() {
     const html = fs.readFileSync(path.join(__dirname, "../../CourseGuard/CourseGuard/Frontend/WebRTC/classroom.html"), "utf8");
+    const css = fs.readFileSync(path.join(__dirname, "../../CourseGuard/CourseGuard/Frontend/WebRTC/classroom.css"), "utf8");
+    const openBraces = (css.match(/\{/g) || []).length;
+    const closeBraces = (css.match(/\}/g) || []).length;
+    const cssValid = openBraces === closeBraces && !/\.meet-dock\s*\{\s*\.meet-dock\s*\{/.test(css);
     const hasNoExtras = !html.includes("meetRoomCode")
         && !html.includes("btnCopyRoom")
         && !html.includes("meetNetBadge")
@@ -885,9 +889,9 @@ async function dockHasChatIconWithoutRoomOrRelayText() {
     const hasSvg = page.document.roots.btnDockChat.children.some((c) => String(c.tagName || "").toUpperCase() === "SVG");
     await page.api.cleanup();
 
-    check(hasNoExtras && postedChatAction && hasSvg,
+    check(cssValid && hasNoExtras && postedChatAction && hasSvg,
         "classroom: compact dock renders chat icon without room/relay labels and posts toggle-chat",
-        `hasNoExtras=${hasNoExtras}, postedChatAction=${postedChatAction}, hasSvg=${hasSvg}`);
+        `cssValid=${cssValid}, hasNoExtras=${hasNoExtras}, postedChatAction=${postedChatAction}, hasSvg=${hasSvg}`);
 }
 
 (async () => {
