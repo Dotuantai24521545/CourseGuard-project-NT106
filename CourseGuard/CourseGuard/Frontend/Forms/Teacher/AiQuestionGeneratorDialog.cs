@@ -31,7 +31,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
         private readonly Button _btnGenerate = TeacherTabChrome.PrimaryButton("Sinh câu hỏi AI");
         private readonly Button _btnSaveSelected = TeacherTabChrome.PrimaryButton("Thêm câu đã chọn");
         private readonly Button _btnClose = TeacherTabChrome.SecondaryButton("Đóng");
-        private readonly Label _lblStatus = new() { AutoSize = true, ForeColor = Color.LightGray };
+        private readonly Label _lblStatus = new() { AutoSize = true, ForeColor = AppColors.TextSecondary };
         private readonly Label _lblQuestionCount = new() { AutoSize = true, Margin = new Padding(10, 9, 0, 0) };
         private readonly DataGridView _grid = new();
         private readonly List<AiGeneratedQuestion> _generatedQuestions = new();
@@ -62,6 +62,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
                 width,
                 height);
             base.OnShown(e);
+            EnsureCheckBoxGridEditable();
         }
 
         private void BuildLayout()
@@ -140,10 +141,12 @@ namespace CourseGuard.Frontend.Forms.Teacher
             mainLayout.Controls.Add(topGroup, 0, 0);
 
             // Middle Grid (Results)
+            _grid.Tag = "editable";
             TeacherTabChrome.StyleGrid(_grid);
             _grid.Dock = DockStyle.Fill;
             _grid.AllowUserToAddRows = false;
             SetupGridColumns();
+            EnsureCheckBoxGridEditable();
             mainLayout.Controls.Add(_grid, 0, 1);
 
             // Bottom Status
@@ -157,14 +160,27 @@ namespace CourseGuard.Frontend.Forms.Teacher
         private void SetupGridColumns()
         {
             _grid.Columns.Clear();
-            _grid.Columns.Add(new DataGridViewCheckBoxColumn { Name = "Select", HeaderText = "Chọn", Width = 50 });
-            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Content", HeaderText = "Câu hỏi AI sinh ra", AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill });
-            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Options", HeaderText = "Các lựa chọn A/B/C/D", Width = 260 });
-            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Correct", HeaderText = "Độ khó / Đáp án", Width = 130 });
+            _grid.Columns.Add(new DataGridViewCheckBoxColumn { Name = "Select", HeaderText = "Chọn", Width = 60, ReadOnly = false, SortMode = DataGridViewColumnSortMode.NotSortable });
+            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Content", HeaderText = "Câu hỏi AI sinh ra", AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill, ReadOnly = false, SortMode = DataGridViewColumnSortMode.NotSortable });
+            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Options", HeaderText = "Các lựa chọn A/B/C/D", Width = 260, ReadOnly = true, SortMode = DataGridViewColumnSortMode.NotSortable });
+            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Correct", HeaderText = "Độ khó / Đáp án", Width = 130, ReadOnly = true, SortMode = DataGridViewColumnSortMode.NotSortable });
+            EnsureCheckBoxGridEditable();
+        }
+
+        private void EnsureCheckBoxGridEditable()
+        {
+            _grid.ReadOnly = false;
+            _grid.SelectionMode = DataGridViewSelectionMode.CellSelect;
+            _grid.EditMode = DataGridViewEditMode.EditOnEnter;
+            if (_grid.Columns["Select"] is { } selectCol)
+                selectCol.ReadOnly = false;
+            if (_grid.Columns["Content"] is { } contentCol)
+                contentCol.ReadOnly = false;
         }
 
         private void WireEvents()
         {
+            DashboardGridStyler.WireCheckBoxCell(_grid);
             FormClosed += (_, _) => _generation?.Cancel();
             _numEasy.ValueChanged += (_, _) => UpdateQuestionCount();
             _numMedium.ValueChanged += (_, _) => UpdateQuestionCount();
@@ -244,12 +260,21 @@ namespace CourseGuard.Frontend.Forms.Teacher
                 }
 
                 _generatedQuestions.AddRange(result);
-                foreach (var q in _generatedQuestions)
+                _grid.SuspendLayout();
+                try
                 {
-                    string optionsStr = $"A. {q.OptionA} | B. {q.OptionB} | C. {q.OptionC} | D. {q.OptionD}";
-                    string infoStr = $"[{q.Level}] - Đáp án {q.CorrectOption}";
-                    int rowIndex = _grid.Rows.Add(true, q.Content, optionsStr, infoStr);
-                    _grid.Rows[rowIndex].Cells["Correct"].ToolTipText = q.Explanation;
+                    foreach (var q in _generatedQuestions)
+                    {
+                        string optionsStr = $"A. {q.OptionA} | B. {q.OptionB} | C. {q.OptionC} | D. {q.OptionD}";
+                        string infoStr = $"[{q.Level}] - Đáp án {q.CorrectOption}";
+                        int rowIndex = _grid.Rows.Add(true, q.Content, optionsStr, infoStr);
+                        _grid.Rows[rowIndex].Tag = q;
+                        _grid.Rows[rowIndex].Cells["Correct"].ToolTipText = q.Explanation;
+                    }
+                }
+                finally
+                {
+                    _grid.ResumeLayout(false);
                 }
 
                 _lblStatus.Text = $"Đã tạo {result.Count} câu hỏi. Bạn có thể kiểm tra trước khi thêm vào đề.";
@@ -287,9 +312,9 @@ namespace CourseGuard.Frontend.Forms.Teacher
             {
                 var row = _grid.Rows[i];
                 bool isChecked = Convert.ToBoolean(row.Cells["Select"].Value ?? false);
-                if (isChecked && i < _generatedQuestions.Count)
+                var q = row.Tag as AiGeneratedQuestion ?? (i < _generatedQuestions.Count ? _generatedQuestions[i] : null);
+                if (isChecked && q != null)
                 {
-                    var q = _generatedQuestions[i];
                     string editedContent = row.Cells["Content"].Value?.ToString()?.Trim() ?? string.Empty;
                     string questionText = string.IsNullOrWhiteSpace(editedContent) ? q.Content : editedContent;
                     selectedList.Add(new TeacherExamQuestionModel
