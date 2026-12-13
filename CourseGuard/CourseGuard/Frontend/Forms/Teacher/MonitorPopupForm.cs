@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
@@ -9,10 +10,10 @@ using System.Windows.Forms;
 using CourseGuard.Backend.Data;
 using CourseGuard.Backend.Models;
 using CourseGuard.Backend.Services.Monitoring;
+using CourseGuard.Backend.Services.Realtime;
 using CourseGuard.Backend.Services.Storage;
 using CourseGuard.Frontend.Helpers;
 using CourseGuard.Frontend.Theme;
-using CourseGuard.Backend.Services.Realtime;
 
 namespace CourseGuard.Frontend.Forms.Teacher
 {
@@ -21,27 +22,34 @@ namespace CourseGuard.Frontend.Forms.Teacher
         private readonly int _examId;
         private readonly int _studentId;
         private readonly int _attemptId;
+        private readonly string _studentName;
         private readonly CancellationTokenSource _cts = new();
         private readonly PictureBox _picture = new();
         private readonly Label _status = new();
-        
-        // Cột bên phải cho Vi phạm
+        private readonly Label _lblCheatSummary = new();
+        private readonly Button _btnRefreshLogs = new();
         private readonly DataGridView _dgvViolations = new();
         private readonly Button _btnRecordViolation = new();
-        
         private readonly ViolationRepository _violationRepo = new();
         private readonly SupabaseStorageService _storageService = new();
+        private readonly object _wsSync = new();
         private ClientWebSocket? _ws;
+        private Bitmap? _pendingFrame;
+        private byte _pendingFrameType;
+        private int _paintScheduled;
         private bool _cleanedUp;
 
-        public MonitorPopupForm(int teacherId, int examId, int studentId, int attemptId)
+        public MonitorPopupForm(int teacherId, int examId, int studentId, int attemptId, string? studentName = null)
         {
             _examId = examId;
             _studentId = studentId;
             _attemptId = attemptId;
+            _studentName = string.IsNullOrWhiteSpace(studentName) ? $"Sinh viên #{studentId}" : studentName.Trim();
+
             InitializeComponent();
-            Text = $"Giám sát thi - HS {studentId}";
-            Width = 1200;
+            DoubleBuffered = true;
+            Text = $"Giám sát màn hình - {_studentName}";
+            Width = 1220;
             Height = 760;
             StartPosition = FormStartPosition.CenterParent;
             BackColor = MetaTheme.Colors.FormBg;
@@ -60,21 +68,6 @@ namespace CourseGuard.Frontend.Forms.Teacher
                 return;
 
             _cleanedUp = true;
-            if (_ws != null && _ws.State == WebSocketState.Open)
-            {
-                try
-                {
-                    using var revertCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
-                    string revertRateCommand = $"{_studentId}:3000";
-                    byte[] cmdBytes = System.Text.Encoding.UTF8.GetBytes(revertRateCommand);
-                    _ws.SendAsync(new ArraySegment<byte>(cmdBytes), WebSocketMessageType.Text, true, revertCts.Token).GetAwaiter().GetResult();
-                }
-                catch
-                {
-                    // Bỏ qua
-                }
-            }
-
             try
             {
                 _cts.Cancel();
@@ -83,8 +76,37 @@ namespace CourseGuard.Frontend.Forms.Teacher
             {
             }
 
-            _ws?.Dispose();
-            _ws = null;
+            ClientWebSocket? ws;
+            lock (_wsSync)
+            {
+                ws = _ws;
+                _ws = null;
+            }
+
+            if (ws != null && ws.State == WebSocketState.Open)
+            {
+                string revertRateCommand = $"{_studentId}:2500";
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        using var revertCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+                        byte[] cmdBytes = System.Text.Encoding.UTF8.GetBytes(revertRateCommand);
+                        await ws.SendAsync(new ArraySegment<byte>(cmdBytes), WebSocketMessageType.Text, true, revertCts.Token).ConfigureAwait(false);
+                    }
+                    catch { }
+                    finally
+                    {
+                        try { ws.Dispose(); } catch { }
+                    }
+                });
+            }
+            else
+            {
+                try { ws?.Dispose(); } catch { }
+            }
+
+            Interlocked.Exchange(ref _pendingFrame, null)?.Dispose();
             _picture.Image?.Dispose();
             _picture.Image = null;
 
@@ -129,44 +151,64 @@ namespace CourseGuard.Frontend.Forms.Teacher
                 relayUrl = CourseGuard.Backend.Config.AppEnvironment.GetOptional("RELAY_WS_URL") ?? "ws://localhost:8080/relay";
             }
 
-            while (!_cts.Token.IsCancellationRequested)
+            CancellationToken token;
+            try
             {
+                token = _cts.Token;
+            }
+            catch (ObjectDisposedException)
+            {
+                return;
+            }
+
+            while (!token.IsCancellationRequested && !_cleanedUp)
+            {
+                ClientWebSocket? activeSocket = null;
                 try
                 {
-                    _ws?.Dispose();
-                    _ws = new ClientWebSocket();
+                    var nextSocket = new ClientWebSocket();
+                    lock (_wsSync)
+                    {
+                        if (_cleanedUp || token.IsCancellationRequested)
+                        {
+                            nextSocket.Dispose();
+                            break;
+                        }
+                        _ws?.Dispose();
+                        _ws = nextSocket;
+                        activeSocket = nextSocket;
+                    }
 
-                    SetStatus(useApi ? "Đang kết nối tới Server..." : "Đang kết nối tới Cloud Relay...");
+                    SetStatus($"Đang kết nối màn hình máy {_studentName}...");
                     if (useApi)
                     {
-                        await CourseGuard.Backend.Services.ServerApiClient.ConnectMonitorAsync(_ws, _examId, 0, _cts.Token);
+                        await CourseGuard.Backend.Services.ServerApiClient.ConnectMonitorAsync(activeSocket, _examId, 0, token);
                     }
                     else
                     {
                         string connectionUrl = $"{relayUrl}?role=teacher&examId={_examId}";
-                        await _ws.ConnectAsync(new Uri(connectionUrl), _cts.Token);
+                        await activeSocket.ConnectAsync(new Uri(connectionUrl), token);
                     }
-                    SetStatus(useApi ? "Đã kết nối tới Server. Đang chờ camera học sinh..." : "Đã kết nối tới Cloud Relay. Đang chờ camera học sinh...");
+                    SetStatus($"Đã kết nối. Đang chờ ảnh màn hình của {_studentName}...");
 
                     try
                     {
-                        string requestRateCommand = $"{_studentId}:1000";
+                        string requestRateCommand = $"{_studentId}:1200";
                         byte[] cmdBytes = System.Text.Encoding.UTF8.GetBytes(requestRateCommand);
-                        await _ws.SendAsync(new ArraySegment<byte>(cmdBytes), WebSocketMessageType.Text, true, _cts.Token);
+                        await activeSocket.SendAsync(new ArraySegment<byte>(cmdBytes), WebSocketMessageType.Text, true, token);
                     }
                     catch
                     {
-                        // Bỏ qua lỗi gửi tín hiệu ban đầu
                     }
 
                     var buffer = new byte[64 * 1024];
                     int maxPacketBytes = ScreenStreamProtocol.MaxFrameBytes + ScreenStreamProtocol.HeaderLength;
-                    while (_ws.State == WebSocketState.Open && !_cts.Token.IsCancellationRequested)
+                    while (activeSocket.State == WebSocketState.Open && !token.IsCancellationRequested && !_cleanedUp)
                     {
                         byte[]? message = await ScreenStreamProtocol.ReceiveBinaryMessageAsync(
-                            _ws,
+                            activeSocket,
                             buffer,
-                            _cts.Token,
+                            token,
                             maxPacketBytes);
                         if (message == null)
                             break;
@@ -177,17 +219,21 @@ namespace CourseGuard.Frontend.Forms.Teacher
                         }
                     }
                 }
-                catch (OperationCanceledException) when (_cts.Token.IsCancellationRequested)
+                catch (ObjectDisposedException)
+                {
+                    break;
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
                 {
                     break;
                 }
                 catch (Exception ex)
                 {
-                    if (_cts.Token.IsCancellationRequested) break;
-                    SetStatus($"Lỗi kết nối: {ex.Message}. Đang kết nối lại...");
+                    if (token.IsCancellationRequested || _cleanedUp) break;
+                    SetStatus($"Lỗi kết nối: {ex.Message}. Đang thử lại...");
                     try
                     {
-                        await Task.Delay(2000, _cts.Token);
+                        await Task.Delay(2000, token);
                     }
                     catch (OperationCanceledException)
                     {
@@ -199,28 +245,97 @@ namespace CourseGuard.Frontend.Forms.Teacher
 
         private void ProcessReceivedPacket(byte[] packet, int count)
         {
-            if (count < ScreenStreamProtocol.HeaderLength) return;
+            if (count < ScreenStreamProtocol.HeaderLength || IsDisposed || _cleanedUp)
+                return;
 
             var header = new byte[ScreenStreamProtocol.HeaderLength];
             Buffer.BlockCopy(packet, 0, header, 0, ScreenStreamProtocol.HeaderLength);
 
-            if (!ScreenStreamProtocol.TryReadHeader(header, out byte frameType, out int frameExamId, out int frameStudentId, out int frameAttemptId, out _, out int jpegLength))
+            if (!ScreenStreamProtocol.TryReadHeader(
+                    header,
+                    out byte frameType,
+                    out _,
+                    out int frameStudentId,
+                    out _,
+                    out _,
+                    out int jpegLength))
+            {
+                return;
+            }
+
+            if (frameStudentId != _studentId || count - ScreenStreamProtocol.HeaderLength < jpegLength)
                 return;
 
-            if (count - ScreenStreamProtocol.HeaderLength < jpegLength) return;
-
-            var jpegBytes = new byte[jpegLength];
-            Buffer.BlockCopy(packet, ScreenStreamProtocol.HeaderLength, jpegBytes, 0, jpegLength);
-
-            var args = new ScreenFrameReceivedEventArgs(frameType, frameExamId, frameStudentId, frameAttemptId, jpegBytes);
-            
-            if (InvokeRequired)
+            Bitmap? decodedFrame = null;
+            try
             {
-                BeginInvoke(new Action(() => Service_FrameReceived(this, args)));
+                using var ms = new MemoryStream(packet, ScreenStreamProtocol.HeaderLength, jpegLength, writable: false);
+                using var source = Image.FromStream(ms);
+                decodedFrame = new Bitmap(source);
             }
-            else
+            catch
             {
-                Service_FrameReceived(this, args);
+                decodedFrame?.Dispose();
+                return;
+            }
+
+            if (IsDisposed || _cleanedUp)
+            {
+                decodedFrame.Dispose();
+                return;
+            }
+
+            _pendingFrameType = frameType;
+            Bitmap? stale = Interlocked.Exchange(ref _pendingFrame, decodedFrame);
+            stale?.Dispose();
+
+            if (Interlocked.CompareExchange(ref _paintScheduled, 1, 0) == 0)
+            {
+                ScheduleUiFrameFlush();
+            }
+        }
+
+        private void ScheduleUiFrameFlush()
+        {
+            if (IsDisposed || _cleanedUp || !IsHandleCreated)
+            {
+                Interlocked.Exchange(ref _paintScheduled, 0);
+                Interlocked.Exchange(ref _pendingFrame, null)?.Dispose();
+                return;
+            }
+
+            try
+            {
+                if (InvokeRequired)
+                    BeginInvoke(new MethodInvoker(FlushPendingFrame));
+                else
+                    FlushPendingFrame();
+            }
+            catch
+            {
+                Interlocked.Exchange(ref _paintScheduled, 0);
+                Interlocked.Exchange(ref _pendingFrame, null)?.Dispose();
+            }
+        }
+
+        private void FlushPendingFrame()
+        {
+            Interlocked.Exchange(ref _paintScheduled, 0);
+            if (IsDisposed || _cleanedUp)
+            {
+                Interlocked.Exchange(ref _pendingFrame, null)?.Dispose();
+                return;
+            }
+
+            Bitmap? next = Interlocked.Exchange(ref _pendingFrame, null);
+            if (next != null)
+            {
+                SetFrame(next, _pendingFrameType);
+            }
+
+            if (Volatile.Read(ref _pendingFrame) != null && Interlocked.CompareExchange(ref _paintScheduled, 1, 0) == 0)
+            {
+                ScheduleUiFrameFlush();
             }
         }
 
@@ -230,66 +345,100 @@ namespace CourseGuard.Frontend.Forms.Teacher
             {
                 Dock = DockStyle.Fill,
                 Orientation = Orientation.Vertical,
-                SplitterDistance = 800,
+                SplitterDistance = 780,
                 FixedPanel = FixedPanel.Panel2,
                 BackColor = MetaTheme.Colors.Border
             };
 
-            // PANEL 1: Camera giám sát
-            var pnlLeft = new Panel { Dock = DockStyle.Fill, BackColor = Color.Black };
+            var pnlLeft = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(18, 20, 24) };
             _status.Dock = DockStyle.Top;
             _status.Height = 38;
-            _status.Text = "Đang kết nối...";
+            _status.Text = $"Đang kết nối màn hình máy {_studentName}...";
             _status.ForeColor = Color.White;
+            _status.BackColor = Color.FromArgb(24, 27, 34);
+            _status.Font = MetaTheme.Fonts.BodySmBold();
             _status.TextAlign = ContentAlignment.MiddleLeft;
-            _status.Padding = new Padding(12, 0, 0, 0);
-            
+            _status.Padding = new Padding(12, 0, 12, 0);
+
             _picture.Dock = DockStyle.Fill;
-            _picture.BackColor = Color.Black;
+            _picture.BackColor = Color.FromArgb(18, 20, 24);
             _picture.SizeMode = PictureBoxSizeMode.Zoom;
-            
+
             pnlLeft.Controls.Add(_picture);
             pnlLeft.Controls.Add(_status);
 
-            // PANEL 2: Danh sách vi phạm
-            var pnlRight = new Panel { Dock = DockStyle.Fill, BackColor = MetaTheme.Colors.FormBg, Padding = new Padding(16) };
-            
+            var pnlRight = new Panel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = MetaTheme.Colors.FormBg,
+                Padding = new Padding(14)
+            };
+
+            var headerPanel = new Panel { Dock = DockStyle.Top, Height = 64 };
             var lblTitle = new Label
             {
-                Text = "Danh sách vi phạm",
+                Text = $"Log chống gian lận - {_studentName}",
                 Font = MetaTheme.Fonts.HeadingMd(),
                 ForeColor = MetaTheme.Colors.TextPrimary,
                 Dock = DockStyle.Top,
-                Height = 40,
+                Height = 32,
+                AutoEllipsis = true,
                 TextAlign = ContentAlignment.MiddleLeft
             };
 
+            var summaryRow = new Panel { Dock = DockStyle.Bottom, Height = 28 };
+            _lblCheatSummary.Dock = DockStyle.Fill;
+            _lblCheatSummary.Text = "Đang tải log...";
+            _lblCheatSummary.Font = MetaTheme.Fonts.BodySmBold();
+            _lblCheatSummary.ForeColor = MetaTheme.Colors.TextSecondary;
+            _lblCheatSummary.TextAlign = ContentAlignment.MiddleLeft;
+
+            _btnRefreshLogs.Text = "Làm mới";
+            _btnRefreshLogs.Dock = DockStyle.Right;
+            _btnRefreshLogs.Width = 92;
+            _btnRefreshLogs.FlatStyle = FlatStyle.Flat;
+            _btnRefreshLogs.FlatAppearance.BorderSize = 1;
+            _btnRefreshLogs.FlatAppearance.BorderColor = MetaTheme.Colors.Border;
+            _btnRefreshLogs.BackColor = AppColors.BgCard;
+            _btnRefreshLogs.ForeColor = AppColors.TextPrimary;
+            _btnRefreshLogs.Font = MetaTheme.Fonts.BodySmBold();
+            _btnRefreshLogs.Cursor = Cursors.Hand;
+            _btnRefreshLogs.Click += (_, _) => LoadViolationsAsync().FireAndForgetSafe(this);
+
+            summaryRow.Controls.Add(_lblCheatSummary);
+            summaryRow.Controls.Add(_btnRefreshLogs);
+            headerPanel.Controls.Add(summaryRow);
+            headerPanel.Controls.Add(lblTitle);
+
             _dgvViolations.Dock = DockStyle.Fill;
             MetaTheme.StyleGrid(_dgvViolations);
-            _dgvViolations.Columns.Add("CreatedAt", "Thời gian");
-            _dgvViolations.Columns.Add("Type", "Loại vi phạm");
-
-            _dgvViolations.Columns.Add("Severity", "Mức độ");
+            _dgvViolations.Columns.Add("CreatedAt", "Giờ");
+            _dgvViolations.Columns.Add("Type", "Hành vi ghi nhận");
+            _dgvViolations.Columns.Add("Severity", "Mức");
 
             var btnCol = new DataGridViewButtonColumn
             {
                 Name = "ViewImage",
-                HeaderText = "Ảnh chụp",
+                HeaderText = "Ảnh",
                 Text = "Xem",
                 UseColumnTextForButtonValue = true
             };
             _dgvViolations.Columns.Add(btnCol);
+            _dgvViolations.Columns["CreatedAt"]!.FillWeight = 20;
+            _dgvViolations.Columns["Type"]!.FillWeight = 48;
+            _dgvViolations.Columns["Severity"]!.FillWeight = 16;
+            _dgvViolations.Columns["ViewImage"]!.FillWeight = 16;
             _dgvViolations.CellClick += DgvViolations_CellClick;
 
-            var pnlBottom = new Panel { Dock = DockStyle.Bottom, Height = 60, Padding = new Padding(0, 16, 0, 0) };
-            _btnRecordViolation.Text = "Ghi nhận vi phạm";
+            var pnlBottom = new Panel { Dock = DockStyle.Bottom, Height = 56, Padding = new Padding(0, 12, 0, 0) };
+            _btnRecordViolation.Text = "Chụp & ghi nhận vi phạm";
             _btnRecordViolation.Dock = DockStyle.Fill;
             MetaTheme.StyleLogoutButton(_btnRecordViolation);
             _btnRecordViolation.Click += BtnRecordViolation_Click;
             pnlBottom.Controls.Add(_btnRecordViolation);
 
             pnlRight.Controls.Add(_dgvViolations);
-            pnlRight.Controls.Add(lblTitle);
+            pnlRight.Controls.Add(headerPanel);
             pnlRight.Controls.Add(pnlBottom);
 
             split.Panel1.Controls.Add(pnlLeft);
@@ -301,7 +450,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
         {
             if (_picture.Image == null)
             {
-                MetaTheme.ShowModernDialog("Chưa có hình ảnh camera từ máy học sinh để ghi nhận.", "Thông báo");
+                MetaTheme.ShowModernDialog("Chưa có hình ảnh màn hình từ máy học sinh để ghi nhận.", "Thông báo");
                 return;
             }
 
@@ -310,13 +459,11 @@ namespace CourseGuard.Frontend.Forms.Teacher
 
             try
             {
-                // Chụp lại khung hình hiện tại
                 using var ms = new MemoryStream();
                 using var bmp = new Bitmap(_picture.Image);
                 bmp.Save(ms, ImageFormat.Jpeg);
                 byte[] imageBytes = ms.ToArray();
 
-                // 1. Upload ảnh (fallback lưu vi phạm ngay cả khi upload ảnh lỗi)
                 string? imageUrl = null;
                 string? uploadWarning = null;
                 try
@@ -329,19 +476,17 @@ namespace CourseGuard.Frontend.Forms.Teacher
                     uploadWarning = uploadEx.Message;
                 }
 
-                // 2. Lưu database
                 var violation = new ViolationModel
                 {
                     UserId = _studentId,
                     ExamAttemptId = _attemptId > 0 ? _attemptId : null,
-                    Type = "Mất Focus / Chuyển Tab (Ghi nhận thủ công)",
+                    Type = "Ghi nhận vi phạm từ màn hình giám sát",
                     Severity = ViolationSeverityMap.Get("SCREEN_SWITCH"),
                     ActionTaken = "RECORDED_MANUALLY",
                     ImageUrl = imageUrl
                 };
                 await _violationRepo.InsertViolationAsync(violation);
 
-                // 3. Reload list
                 if (IsDisposed)
                     return;
 
@@ -352,7 +497,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
                 if (uploadWarning != null)
                 {
                     MetaTheme.ShowModernDialog(
-                        $"Đã ghi nhận vi phạm vào hệ thống, nhưng chưa tải được ảnh bằng chứng lên Storage ({uploadWarning}).",
+                        $"Đã ghi nhận vi phạm vào hệ thống, nhưng chưa tải được ảnh bằng chứng ({uploadWarning}).",
                         "Cảnh báo lưu ảnh",
                         MessageBoxButtons.OK,
                         MessageBoxIcon.Warning);
@@ -374,14 +519,22 @@ namespace CourseGuard.Frontend.Forms.Teacher
                 if (!IsDisposed && !_btnRecordViolation.IsDisposed)
                 {
                     _btnRecordViolation.Enabled = true;
-                    _btnRecordViolation.Text = "Ghi nhận vi phạm";
+                    _btnRecordViolation.Text = "Chụp & ghi nhận vi phạm";
                 }
             }
         }
 
         private async Task LoadViolationsAsync()
         {
-            if (_attemptId <= 0 || IsDisposed) return;
+            if (_attemptId <= 0 || IsDisposed)
+            {
+                if (!IsDisposed && !_lblCheatSummary.IsDisposed)
+                {
+                    _lblCheatSummary.Text = "Không có mã lượt thi để tra log.";
+                    _lblCheatSummary.ForeColor = MetaTheme.Colors.TextSecondary;
+                }
+                return;
+            }
 
             try
             {
@@ -399,25 +552,46 @@ namespace CourseGuard.Frontend.Forms.Teacher
             }
             catch (Exception ex)
             {
-                // Bỏ qua lỗi load ban đầu để không làm phiền giám thị
                 Console.WriteLine(ex.Message);
             }
         }
 
-        private void BindViolations(System.Collections.Generic.List<ViolationModel> violations)
+        private void BindViolations(List<ViolationModel> violations)
         {
             if (IsDisposed || _dgvViolations.IsDisposed)
                 return;
 
-            _dgvViolations.Rows.Clear();
-            foreach (var v in violations)
+            _dgvViolations.SuspendLayout();
+            try
             {
-                int rowIndex = _dgvViolations.Rows.Add(v.CreatedAt.ToLocalTime().ToString("HH:mm:ss"), v.Type, v.Severity);
-                _dgvViolations.Rows[rowIndex].Tag = v.ImageUrl;
+                _dgvViolations.Rows.Clear();
+                foreach (var v in violations)
+                {
+                    int rowIndex = _dgvViolations.Rows.Add(
+                        v.CreatedAt.ToLocalTime().ToString("HH:mm:ss"),
+                        v.Type,
+                        v.Severity);
+                    _dgvViolations.Rows[rowIndex].Tag = v.ImageUrl;
+                }
+            }
+            finally
+            {
+                _dgvViolations.ResumeLayout();
+            }
+
+            if (violations.Count == 0)
+            {
+                _lblCheatSummary.Text = "Bình thường - Chưa phát hiện hành vi gian lận";
+                _lblCheatSummary.ForeColor = AppColors.Success;
+            }
+            else
+            {
+                _lblCheatSummary.Text = $"Cảnh báo: phát hiện {violations.Count} log bất thường";
+                _lblCheatSummary.ForeColor = AppColors.Danger;
             }
         }
 
-        private void DgvViolations_CellClick(object? sender, DataGridViewCellEventArgs e)
+        private async void DgvViolations_CellClick(object? sender, DataGridViewCellEventArgs e)
         {
             if (e.RowIndex >= 0 && e.RowIndex < _dgvViolations.Rows.Count
                 && _dgvViolations.Columns["ViewImage"] is DataGridViewColumn imageColumn
@@ -428,14 +602,18 @@ namespace CourseGuard.Frontend.Forms.Teacher
                 {
                     try
                     {
-                        if(url.StartsWith("api/monitor/evidence/",StringComparison.Ordinal))
+                        if (url.StartsWith("api/monitor/evidence/", StringComparison.Ordinal))
                         {
-                            var bytes=CourseGuard.Backend.Services.ServerApiClient.GetAsync<byte[]>(url).GetAwaiter().GetResult();
-                            using var imageStream=new MemoryStream(bytes);
-                            using var decoded=Image.FromStream(imageStream);
-                            using var viewer=new Form {Text="Ảnh vi phạm",Width=900,Height=650};
-                            using var preview=new PictureBox {Dock=DockStyle.Fill,SizeMode=PictureBoxSizeMode.Zoom,Image=new Bitmap(decoded)};
-                            viewer.Controls.Add(preview);viewer.ShowDialog(this);preview.Image?.Dispose();return;
+                            var bytes = await CourseGuard.Backend.Services.ServerApiClient.GetAsync<byte[]>(url);
+                            if (IsDisposed) return;
+                            using var imageStream = new MemoryStream(bytes);
+                            using var decoded = Image.FromStream(imageStream);
+                            using var viewer = new Form { Text = $"Ảnh bằng chứng - {_studentName}", Width = 900, Height = 650 };
+                            using var preview = new PictureBox { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom, Image = new Bitmap(decoded) };
+                            viewer.Controls.Add(preview);
+                            viewer.ShowDialog(this);
+                            preview.Image?.Dispose();
+                            return;
                         }
                         System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
                         {
@@ -445,58 +623,14 @@ namespace CourseGuard.Frontend.Forms.Teacher
                     }
                     catch (Exception ex)
                     {
-                        MetaTheme.ShowModernDialog($"Không thể mở link ảnh: {ex.Message}", "Lỗi");
+                        if (!IsDisposed)
+                            MetaTheme.ShowModernDialog($"Không thể mở link ảnh: {ex.Message}", "Lỗi");
                     }
                 }
                 else
                 {
-                    MetaTheme.ShowModernDialog("Vi phạm này không có ảnh đính kèm.", "Thông báo");
+                    MetaTheme.ShowModernDialog("Log này chỉ ghi nhận sự kiện chống gian lận, không có ảnh chụp đính kèm.", "Thông báo");
                 }
-            }
-        }
-
-        private void Service_FrameReceived(object? sender, ScreenFrameReceivedEventArgs e)
-        {
-            if (e.StudentId != _studentId) return;
-
-            Bitmap? frame = null;
-            try
-            {
-                using var ms = new MemoryStream(e.JpegBytes);
-                using var source = Image.FromStream(ms);
-                frame = new Bitmap(source);
-                if (IsDisposed)
-                {
-                    frame.Dispose();
-                    return;
-                }
-
-                if (InvokeRequired)
-                {
-                    Bitmap capturedFrame = frame;
-                    BeginInvoke(new MethodInvoker(() =>
-                    {
-                        if (IsDisposed)
-                        {
-                            capturedFrame.Dispose();
-                            return;
-                        }
-
-                        SetFrame(capturedFrame, e.FrameType);
-                    }));
-                    frame = null;
-                }
-                else
-                {
-                    Bitmap readyFrame = frame;
-                    frame = null;
-                    SetFrame(readyFrame, e.FrameType);
-                }
-            }
-            catch
-            {
-                frame?.Dispose();
-                // Bỏ qua lỗi parse hình ảnh bị hỏng nếu có
             }
         }
 
@@ -505,20 +639,18 @@ namespace CourseGuard.Frontend.Forms.Teacher
             Image? old = _picture.Image;
             _picture.Image = frame;
             old?.Dispose();
-            
-            _picture.Refresh(); // Ép vẽ lại ngay lập tức để tránh dính ảnh cũ
-            
-            if (frameType == 1) // Cảnh báo gian lận
+
+            if (frameType == 1)
             {
-                _status.Text = "🚨 PHÁT HIỆN GIAN LẬN: SINH VIÊN CỐ TÌNH CHUYỂN TAB 🚨";
-                _status.ForeColor = Color.Red;
-                _status.BackColor = Color.Yellow;
+                _status.Text = $"CẢNH BÁO CHEAT ({_studentName}): PHÁT HIỆN CHUYỂN TAB / RỜI CỬA SỔ THI";
+                _status.ForeColor = Color.White;
+                _status.BackColor = Color.FromArgb(220, 38, 38);
             }
             else
             {
-                _status.Text = "Đang nhận camera học sinh liên tục qua relay";
-                _status.ForeColor = MetaTheme.Colors.Success;
-                _status.BackColor = Color.Transparent;
+                _status.Text = $"Đang giám sát màn hình máy {_studentName}";
+                _status.ForeColor = Color.FromArgb(134, 239, 172);
+                _status.BackColor = Color.FromArgb(24, 27, 34);
             }
         }
 

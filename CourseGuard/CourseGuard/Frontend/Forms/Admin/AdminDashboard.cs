@@ -25,6 +25,7 @@ namespace CourseGuard.Frontend.Forms.Admin
     public partial class AdminDashboard : Form
     {
         private Dictionary<string, Func<UserControl>> _nav = new();
+        private readonly DashboardTabCache _tabCache;
         private UserModel? currentUser;
         private SidebarPanel _sidebar;
         private TopbarPanel _topbar;
@@ -64,11 +65,11 @@ namespace CourseGuard.Frontend.Forms.Admin
                 Subtitle = string.Empty,
                 UseStudentTopbar = true
             };
-            _topbar.ThemeToggled += (_, _) => _sidebar.Invalidate(true);
             _topbar.LogoutRequested += (_, _) => Sidebar_NavItemClicked(this, "Logout");
 
             // mainboard (from Designer) fills remaining space under topbar
             mainboard.Dock = DockStyle.Fill;
+            _tabCache = new DashboardTabCache(mainboard);
 
             // Assemble: topbar on top, mainboard fills below
             _rightPanel.Controls.Add(mainboard);   // Fill goes first in Controls
@@ -85,7 +86,7 @@ namespace CourseGuard.Frontend.Forms.Admin
 
             // ── 3. Navigation logic ──────────────────────────────────
             InitializeNavigation();
-            LoadUI(_nav["Tổng quan"]());
+            ShowNavPage("Tổng quan");
         }
 
         public AdminDashboard(UserModel user) : this()
@@ -135,7 +136,7 @@ namespace CourseGuard.Frontend.Forms.Admin
             {
                 _currentPageName = pageName;
                 _topbar.PageTitle = pageName;
-                LoadUI(_nav[pageName]());
+                ShowNavPage(pageName);
             }
         }
 
@@ -155,7 +156,7 @@ namespace CourseGuard.Frontend.Forms.Admin
                 _currentPageName = targetPage;
                 _sidebar.SetActiveByName(targetPage);
                 _topbar.PageTitle = targetPage;
-                LoadUI(_nav[targetPage]());
+                ShowNavPage(targetPage);
             }
         }
 
@@ -177,26 +178,30 @@ namespace CourseGuard.Frontend.Forms.Admin
             _sidebar.SetActiveByName(_currentPageName);
 
             if (_nav.TryGetValue(_currentPageName, out var factory))
-                LoadUI(factory());
+            {
+                _tabCache.InvalidatePage(_currentPageName);
+                _tabCache.ShowCachedPage(_currentPageName, factory);
+            }
 
             _sidebar.Invalidate();
             _topbar.Invalidate();
         }
 
+        private void ShowNavPage(string pageName)
+        {
+            if (_nav.TryGetValue(pageName, out var factory))
+                _tabCache.ShowCachedPage(pageName, factory);
+        }
+
         private void LoadUI(UserControl uc)
         {
-            // Dispose old UC to prevent memory leak
-            foreach (Control ctrl in mainboard.Controls)
-            {
-                ctrl.Dispose();
-            }
-            mainboard.Controls.Clear();
+            _tabCache.ShowTransientPage(uc);
+        }
 
-            uc.Dock = DockStyle.Fill;
-            uc.BackColor = AppColors.BgBase;
-            mainboard.Controls.Add(uc);
-
-            AppColors.ApplyTheme(uc);
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            _tabCache.Dispose();
+            base.OnFormClosed(e);
         }
 
         private static UserControl CreateEmptyView(string title)

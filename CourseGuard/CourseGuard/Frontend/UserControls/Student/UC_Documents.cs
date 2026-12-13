@@ -48,7 +48,7 @@ namespace CourseGuard.Frontend.UserControls.Student
             AddHeaderAction(_openButton);
             SetBelowGridContent(BuildDocumentPreviewPanel(), 108);
 
-            _openButton.Click += (_, _) => OpenSelectedDocument();
+            _openButton.Click += async (_, _) => await OpenSelectedDocumentAsync();
             Grid.SelectionChanged += (_, _) => UpdateDocumentPreview();
 
             LoadDataAsync().FireAndForgetSafe(this);
@@ -73,7 +73,8 @@ namespace CourseGuard.Frontend.UserControls.Student
                 return CreateDocumentsTable(new List<StudentDocumentRow>());
             }
 
-            var rows = await Task.Run(() => QueryDocuments(studentId));
+            var rows = await QueryDocumentsAsync(studentId);
+            if (IsDisposed) return CreateDocumentsTable(new List<StudentDocumentRow>());
             _documents.Clear();
             _documents.AddRange(rows);
 
@@ -118,8 +119,8 @@ namespace CourseGuard.Frontend.UserControls.Student
                 ApplyFilter();
         }
 
-        private List<StudentDocumentRow> QueryDocuments(int studentId) =>
-            CourseGuard.Backend.Services.ServerApiClient.GetAsync<List<StudentDocumentRow>>("api/student/documents").GetAwaiter().GetResult();
+        private Task<List<StudentDocumentRow>> QueryDocumentsAsync(int studentId) =>
+            CourseGuard.Backend.Services.ServerApiClient.GetAsync<List<StudentDocumentRow>>("api/student/documents");
 
         private void ReloadCourseFilter()
         {
@@ -304,7 +305,7 @@ namespace CourseGuard.Frontend.UserControls.Student
             return document.HasStoredContent || !string.IsNullOrWhiteSpace(document.FilePath);
         }
 
-        private void OpenSelectedDocument()
+        private async Task OpenSelectedDocumentAsync()
         {
             StudentDocumentRow? document = SelectedDocument();
             if (document == null)
@@ -325,7 +326,8 @@ namespace CourseGuard.Frontend.UserControls.Student
 
             if (document.HasStoredContent)
             {
-                byte[]? content = LoadDocumentContent(document.Id);
+                byte[]? content = await LoadDocumentContentAsync(document.Id);
+                if (IsDisposed) return;
                 if (content == null || content.Length == 0)
                 {
                     MetaTheme.ShowModernDialog("Không tìm thấy nội dung file để tải.", "Thông báo");
@@ -373,8 +375,8 @@ namespace CourseGuard.Frontend.UserControls.Student
             }
         }
 
-        private byte[]? LoadDocumentContent(int materialId) =>
-            CourseGuard.Backend.Services.ServerApiClient.GetAsync<byte[]?>( $"api/student/documents/{materialId}/content").GetAwaiter().GetResult();
+        private Task<byte[]?> LoadDocumentContentAsync(int materialId) =>
+            CourseGuard.Backend.Services.ServerApiClient.GetAsync<byte[]?>($"api/student/documents/{materialId}/content");
 
 
 

@@ -12,33 +12,32 @@ namespace CourseGuard.Frontend.Theme
     {
         public struct LightMode
         {
-            // "LightMode" now returns dark-mode values for consistency
-            public static readonly Color Base          = MetaTheme.Colors.FormBg;
-            public static readonly Color Secondary     = MetaTheme.Colors.CardBg;
-            public static readonly Color Accent        = MetaTheme.Colors.Accent;
+            public static readonly Color Base          = ColorTranslator.FromHtml("#F1F5F9");
+            public static readonly Color Secondary     = ColorTranslator.FromHtml("#FCFCFD");
+            public static readonly Color Accent        = ColorTranslator.FromHtml("#2563EB");
 
-            public static readonly Color TextPrimary   = MetaTheme.Colors.TextPrimary;
-            public static readonly Color TextSecondary = MetaTheme.Colors.TextSecondary;
+            public static readonly Color TextPrimary   = ColorTranslator.FromHtml("#0F172A");
+            public static readonly Color TextSecondary = ColorTranslator.FromHtml("#64748B");
 
-            public static readonly Color Border        = MetaTheme.Colors.Border;
+            public static readonly Color Border        = ColorTranslator.FromHtml("#E2E8F0");
 
-            public static readonly Color Hover         = MetaTheme.Colors.AccentHover;
-            public static readonly Color Active        = MetaTheme.Colors.AccentPressed;
+            public static readonly Color Hover         = ColorTranslator.FromHtml("#1D4ED8");
+            public static readonly Color Active        = ColorTranslator.FromHtml("#1E40AF");
         }
 
         public struct DarkMode
         {
-            public static readonly Color Base          = MetaTheme.Colors.FormBg;
-            public static readonly Color Secondary     = MetaTheme.Colors.CardBg;
-            public static readonly Color Accent        = MetaTheme.Colors.Accent;
+            public static readonly Color Base          = LightMode.Base;
+            public static readonly Color Secondary     = LightMode.Secondary;
+            public static readonly Color Accent        = LightMode.Accent;
 
-            public static readonly Color TextPrimary   = MetaTheme.Colors.TextPrimary;
-            public static readonly Color TextSecondary = MetaTheme.Colors.TextSecondary;
+            public static readonly Color TextPrimary   = LightMode.TextPrimary;
+            public static readonly Color TextSecondary = LightMode.TextSecondary;
 
-            public static readonly Color Border        = MetaTheme.Colors.Border;
+            public static readonly Color Border        = LightMode.Border;
 
-            public static readonly Color Hover         = MetaTheme.Colors.AccentHover;
-            public static readonly Color Active        = MetaTheme.Colors.AccentPressed;
+            public static readonly Color Hover         = LightMode.Hover;
+            public static readonly Color Active        = LightMode.Active;
         }
 
         public struct Status

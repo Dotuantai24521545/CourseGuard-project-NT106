@@ -35,13 +35,11 @@ namespace CourseGuard.Frontend.UserControls.Teacher
         {
         }
 
-        public UC_TeacherResults(int teacherId, TeacherController controller, int? initialCourseId) : base(teacherId, controller, "Kết quả", "Xem và cập nhật điểm cho bài thi thuộc khóa học của mình.", "Bảng điểm")
+        public UC_TeacherResults(int teacherId, TeacherController controller, int? initialCourseId) : base(teacherId, controller, "Kết quả", "Xem kết quả, vi phạm và xuất bảng điểm bài thi (chỉ Admin mới có quyền cập nhật điểm thi).", "Bảng điểm")
         {
             _initialCourseId = initialCourseId;
             AddButton.Visible = false;
-            EditButton.Text = "Cập nhật điểm";
-            TeacherTabChrome.StylePrimaryButton(EditButton);
-            TeacherTabChrome.FitButtonToText(EditButton);
+            EditButton.Visible = false;
             DeleteButton.Visible = false;
 
             TeacherTabChrome.FitButtonToText(_exportButton);
@@ -55,14 +53,6 @@ namespace CourseGuard.Frontend.UserControls.Teacher
             AddHeaderActionBefore(_viewViolationsButton, RefreshButton);
             AddHeaderActionBefore(_exportButton, _viewViolationsButton);
 
-            Grid.CellDoubleClick += async (_, e) =>
-            {
-                if (e.RowIndex < 0)
-                    return;
-
-                Grid.CurrentCell = Grid.Rows[e.RowIndex].Cells[Math.Max(0, e.ColumnIndex)];
-                await EditAsync();
-            };
             ReloadForInitialCourse();
         }
 
@@ -119,55 +109,14 @@ namespace CourseGuard.Frontend.UserControls.Teacher
             rows,
             r => new object?[] { r.AttemptId, r.ExamId, r.CourseId, r.StudentId, r.CourseName, r.ExamTitle, r.StudentName, r.Score, r.Status, r.SubmitTime?.ToString("dd/MM/yyyy HH:mm") ?? "" });
 
-        protected override async Task EditAsync()
+        protected override Task EditAsync()
         {
-            int attemptId = CurrentInt("AttemptId");
-            if (attemptId <= 0)
-            {
-                MetaTheme.ShowModernDialog("Vui lòng chọn một sinh viên/bài làm để cập nhật điểm.", "Chưa chọn dữ liệu");
-                return;
-            }
-
-            string status = CurrentString("Trạng thái").Trim();
-            if (!EditableStatuses.Contains(status))
-            {
-                MetaTheme.ShowModernDialog(
-                    "Chỉ có thể cập nhật điểm cho bài đã nộp hoặc đã chấm. Không thể sửa điểm khi trạng thái là IN_PROGRESS hoặc PENDING.",
-                    "Không thể cập nhật điểm",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Warning);
-                return;
-            }
-
-            double? currentScore = TryParseScore(CurrentString("Điểm"));
-            using var dialog = new TeacherScoreEditDialog(
-                CurrentString("Sinh viên"),
-                CurrentString("Khóa học"),
-                CurrentString("Kỳ thi"),
-                status,
-                currentScore);
-
-            if (dialog.ShowDialog(FindForm()) != DialogResult.OK)
-                return;
-
-            bool updated = await Task.Run(() => Controller.UpdateScore(TeacherId, new TeacherScoreModel
-            {
-                AttemptId = attemptId,
-                Score = dialog.Score
-            }));
-
-            if (!updated)
-            {
-                MetaTheme.ShowModernDialog(
-                    "Không thể cập nhật điểm. Vui lòng kiểm tra trạng thái bài làm hoặc thử tải lại dữ liệu.",
-                    "Cập nhật thất bại",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Error);
-                return;
-            }
-
-            await LoadDataAsync();
-            MetaTheme.ShowModernDialog("Đã cập nhật điểm thành công.", "Thành công");
+            MetaTheme.ShowModernDialog(
+                "Giáo viên không có quyền cập nhật điểm bài kiểm tra sau khi học sinh thi xong. Chỉ quản trị viên (Admin) mới được phép chỉnh sửa điểm thi.",
+                "Không có quyền cập nhật điểm",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Warning);
+            return Task.CompletedTask;
         }
 
         private async Task ViewViolationsAsync()
@@ -471,7 +420,7 @@ namespace CourseGuard.Frontend.UserControls.Teacher
             string Status,
             DateTime? SubmitTime);
 
-        private sealed class TeacherScoreEditDialog : ThemedDialogBase
+        internal sealed class TeacherScoreEditDialog : ThemedDialogBase
         {
             private readonly NumericUpDown _scoreInput;
 

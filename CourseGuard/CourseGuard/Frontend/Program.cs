@@ -15,6 +15,14 @@ namespace CourseGuard
         [STAThread]
         static void Main()
         {
+            using var singleInstance = SingleInstanceGuard.TryAcquire();
+            if (singleInstance == null)
+            {
+                SingleInstanceGuard.SignalExistingInstance();
+                return;
+            }
+            singleInstance.StartActivationListener();
+
             ApplicationConfiguration.Initialize();
             AppEnvironment.LoadDotEnvIfExists();
 

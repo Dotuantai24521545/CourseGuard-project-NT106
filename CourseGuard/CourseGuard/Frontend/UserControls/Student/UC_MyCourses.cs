@@ -110,9 +110,10 @@ namespace CourseGuard.Frontend.UserControls.Student
 
             StudentTabChrome.EnableNaturalFocusClear(this);
 
-            pnlCourseInfo.MinimumSize = new Size(
-                0,
-                lblDescription.Top + CourseDescriptionMinHeight + CourseNextActionGap + CourseNextActionHeight + CourseNextActionBottomPadding);
+            pnlCourseInfo.Dock = DockStyle.Fill;
+            pnlCourseInfo.AutoScroll = true;
+            pnlCourseInfo.BorderStyle = BorderStyle.None;
+            MouseWheelScrollHelper.Enable(pnlCourseInfo);
 
             _courseNextAction.AutoSize = false;
             _courseNextAction.Height = CourseNextActionHeight;
@@ -129,13 +130,24 @@ namespace CourseGuard.Frontend.UserControls.Student
         private void PositionCourseNextActionLabel()
         {
             int left = lblDescription.Left;
-            int top = Math.Max(
-                lblDescription.Top + CourseDescriptionMinHeight + CourseNextActionGap,
-                pnlCourseInfo.ClientSize.Height - CourseNextActionBottomPadding - CourseNextActionHeight);
-            int width = Math.Max(120, pnlCourseInfo.ClientSize.Width - left - 16);
-            lblDescription.Height = Math.Max(CourseDescriptionMinHeight, top - lblDescription.Top - CourseNextActionGap);
-            _courseNextAction.Location = new Point(left, top);
+            int scrollOffset = Math.Max(0, -pnlCourseInfo.AutoScrollPosition.Y);
+            int width = Math.Max(120, pnlCourseInfo.ClientSize.Width - left - 18);
+            string descText = string.IsNullOrEmpty(lblDescription.Text) ? " " : lblDescription.Text;
+            Size measured = TextRenderer.MeasureText(
+                descText,
+                lblDescription.Font,
+                new Size(width, int.MaxValue),
+                TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
+            int descHeight = Math.Max(CourseDescriptionMinHeight, measured.Height + 4);
+            int availableTop = pnlCourseInfo.ClientSize.Height - CourseNextActionBottomPadding - CourseNextActionHeight;
+            int naturalTop = (lblDescription.Top + scrollOffset) + descHeight + CourseNextActionGap;
+            int top = Math.Max(naturalTop, availableTop);
+            lblDescription.AutoSize = false;
+            lblDescription.Width = width;
+            lblDescription.Height = descHeight;
+            _courseNextAction.Location = new Point(left, top - scrollOffset);
             _courseNextAction.Size = new Size(width, CourseNextActionHeight);
+            pnlCourseInfo.AutoScrollMinSize = new Size(0, top + CourseNextActionHeight + CourseNextActionBottomPadding);
         }
 
         // ── Load dữ liệu từ DB ──────────────────────────────────────────
@@ -208,6 +220,7 @@ namespace CourseGuard.Frontend.UserControls.Student
         private void BindToGrid(List<EnrollmentModel> enrollments)
         {
             _isLoadingEnrollments = true;
+            dgvMyCourses.SuspendLayout();
             DataTable dt = new DataTable();
             dt.Columns.Add("ID", typeof(int));
             dt.Columns.Add("CourseId", typeof(int));
@@ -289,6 +302,10 @@ namespace CourseGuard.Frontend.UserControls.Student
                 _isLoadingEnrollments = false;
                 throw;
             }
+            finally
+            {
+                dgvMyCourses.ResumeLayout(false);
+            }
         }
 
         // ── Tô màu hàng theo trạng thái ─────────────────────────────────
@@ -332,12 +349,12 @@ namespace CourseGuard.Frontend.UserControls.Student
             }
 
             lblCourseName.Text = enrollment.CourseName;
-            lblTeacher.Text = $"👤 Giảng viên: {enrollment.TeacherName}";
+            lblTeacher.Text = $"Giảng viên: {enrollment.TeacherName}";
 
             if (enrollment.CourseStartDate != DateTime.MinValue)
-                lblDates.Text = $"📅 {enrollment.CourseStartDate:dd/MM/yyyy} → {enrollment.CourseEndDate:dd/MM/yyyy}";
+                lblDates.Text = $"Thời gian: {enrollment.CourseStartDate:dd/MM/yyyy} → {enrollment.CourseEndDate:dd/MM/yyyy}";
             else
-                lblDates.Text = "📅 Chưa xác định";
+                lblDates.Text = "Thời gian: Chưa xác định";
 
             lblStatus.Text = enrollment.Status switch
             {
@@ -364,6 +381,8 @@ namespace CourseGuard.Frontend.UserControls.Student
             btnViewDetail.Text = view.CanUsePrimaryAction ? view.PrimaryActionText : "Chi tiết";
             btnViewDetail.Enabled = true;
             btnDrop.Enabled = true;
+            PositionCourseNextActionLabel();
+            pnlCourseInfo.AutoScrollPosition = Point.Empty;
         }
 
         private void ClearMyCoursesGridSelection()
@@ -383,6 +402,7 @@ namespace CourseGuard.Frontend.UserControls.Student
             btnViewDetail.Text = "Chi tiết";
             btnViewDetail.Enabled = false;
             btnDrop.Enabled = false;
+            PositionCourseNextActionLabel();
         }
 
         // ── Xem chi tiết ─────────────────────────────────────────────────
@@ -399,13 +419,13 @@ namespace CourseGuard.Frontend.UserControls.Student
             var enrollment = _allEnrollments.FirstOrDefault(en => en.CourseId == courseId);
             if (enrollment == null) return;
 
-            string info = $"📚 {enrollment.CourseName}\n\n" +
-                          $"👤 Giảng viên: {enrollment.TeacherName}\n" +
-                          $"📅 Thời gian: {(enrollment.CourseStartDate != DateTime.MinValue ? enrollment.CourseStartDate.ToString("dd/MM/yyyy") : "N/A")} → " +
+            string info = $"{enrollment.CourseName}\n\n" +
+                          $"Giảng viên: {enrollment.TeacherName}\n" +
+                          $"Thời gian: {(enrollment.CourseStartDate != DateTime.MinValue ? enrollment.CourseStartDate.ToString("dd/MM/yyyy") : "N/A")} → " +
                           $"{(enrollment.CourseEndDate != DateTime.MinValue ? enrollment.CourseEndDate.ToString("dd/MM/yyyy") : "N/A")}\n" +
-                          $"📋 Trạng thái ghi danh: {enrollment.Status}\n" +
-                          $"📝 Trạng thái khóa học: {enrollment.CourseStatus}\n\n" +
-                          $"📖 Mô tả:\n{(string.IsNullOrWhiteSpace(enrollment.CourseDescription) ? "(Không có)" : enrollment.CourseDescription)}";
+                          $"Trạng thái ghi danh: {enrollment.Status}\n" +
+                          $"Trạng thái khóa học: {enrollment.CourseStatus}\n\n" +
+                          $"Mô tả:\n{(string.IsNullOrWhiteSpace(enrollment.CourseDescription) ? "(Không có)" : enrollment.CourseDescription)}";
 
             MetaTheme.ShowModernDialog(info, "Chi tiết khóa học");
         }

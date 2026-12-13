@@ -41,23 +41,17 @@ namespace CourseGuard.Frontend.Theme
             public static Color AccentHover     => AppColors.AccentHover;
             public static Color AccentPressed   => AppColors.AccentPressed;
             public static Color AccentSoft      => AppColors.AccentSoft;
-            public static Color AccentMuted     => AppColors.IsDarkMode
-                ? Color.FromArgb(30, 58, 138)
-                : Color.FromArgb(219, 234, 254);
+            public static readonly Color AccentMuted   = Color.FromArgb(219, 234, 254);
 
             // ── Text ────────────────────────────────────────────────
             public static Color TextPrimary     => AppColors.TextPrimary;
             public static Color TextSecondary   => AppColors.TextSecondary;
             public static Color TextMuted       => AppColors.TextMuted;
-            public static Color TextDisabled    => AppColors.IsDarkMode
-                ? Color.FromArgb(71, 85, 105)
-                : Color.FromArgb(148, 163, 184);
+            public static readonly Color TextDisabled  = Color.FromArgb(148, 163, 184);
 
             // ── Borders ─────────────────────────────────────────────
             public static Color Border          => AppColors.Border;
-            public static Color BorderSoft      => AppColors.IsDarkMode
-                ? Color.FromArgb(30, 30, 36)
-                : Color.FromArgb(226, 232, 240);
+            public static readonly Color BorderSoft    = Color.FromArgb(226, 232, 240);
             public static Color BorderFocus     => Accent;
 
             // ── Semantic ────────────────────────────────────────────
@@ -73,24 +67,16 @@ namespace CourseGuard.Frontend.Theme
             // ── Button-specific ─────────────────────────────────────
             public static Color ButtonPrimary       => Accent;
             public static Color ButtonPrimaryHover  => AccentHover;
-            public static Color ButtonSecondaryBg   => AppColors.IsDarkMode
-                ? Color.FromArgb(30, 30, 50)
-                : Color.FromArgb(241, 245, 249);
-            public static Color ButtonSecondaryHover => AppColors.IsDarkMode
-                ? Color.FromArgb(40, 40, 65)
-                : Color.FromArgb(226, 232, 240);
-            public static Color ButtonGhostHover    => AppColors.IsDarkMode
-                ? Color.FromArgb(25, 255, 255, 255)
-                : Color.FromArgb(25, 0, 0, 0);
+            public static readonly Color ButtonSecondaryBg    = Color.FromArgb(241, 245, 249);
+            public static readonly Color ButtonSecondaryHover = Color.FromArgb(226, 232, 240);
+            public static readonly Color ButtonGhostHover     = Color.FromArgb(25, 0, 0, 0);
 
             // ── Logout ──────────────────────────────────────────────
             public static readonly Color LogoutRed       = Color.FromArgb(220, 38, 38);
             public static readonly Color LogoutRedHover  = Color.FromArgb(239, 68, 68);
 
             // ── Sidebar ─────────────────────────────────────────────
-            public static Color SidebarHover    => AppColors.IsDarkMode
-                ? Color.FromArgb(30, 30, 50)
-                : Color.FromArgb(226, 232, 240);
+            public static readonly Color SidebarHover  = Color.FromArgb(226, 232, 240);
             public static Color SidebarActive   => Accent;
 
             // ── Backward-compat aliases ─────────────────────────────
@@ -400,7 +386,7 @@ namespace CourseGuard.Frontend.Theme
             {
                 string text = cb.Items[e.Index]?.ToString() ?? "";
                 
-                StringFormat sf = new StringFormat
+                using StringFormat sf = new StringFormat
                 {
                     LineAlignment = StringAlignment.Center,
                     Alignment = StringAlignment.Near,
@@ -519,6 +505,7 @@ namespace CourseGuard.Frontend.Theme
         private static void ApplyRoundedRegion(Panel panel, int radius)
         {
             if (panel.Width <= 0 || panel.Height <= 0) return;
+            panel.Region?.Dispose();
             using GraphicsPath path = CreateRoundedRect(new Rectangle(0, 0, panel.Width, panel.Height), radius);
             panel.Region = new Region(path);
         }
@@ -1172,7 +1159,8 @@ namespace CourseGuard.Frontend.Theme
                 else if (_icon == MessageBoxIcon.Question)
                 {
                     using Font font = AppFonts.Semibold(12f);
-                    e.Graphics.DrawString("?", font, fg, circle, new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center });
+                    using StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+                    e.Graphics.DrawString("?", font, fg, circle, sf);
                 }
                 else
                 {

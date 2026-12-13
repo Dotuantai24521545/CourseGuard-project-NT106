@@ -5576,15 +5576,11 @@ Run("fire and forget safe live owner uses begin invoke and swallows reporter exc
     AssertTrue(capturedException is InvalidOperationException, "reported exception should be captured");
 });
 
-Run("table grid border token is opaque in both themes", () =>
+Run("table grid border token is opaque in light mode", () =>
 {
     AppColors.IsDarkMode = true;
+    AssertTrue(!AppColors.IsDarkMode, "AppColors.IsDarkMode must remain false (Light Mode only)");
     AssertEqual(255, AppColors.GridBorder.A);
-
-    AppColors.IsDarkMode = false;
-    AssertEqual(255, AppColors.GridBorder.A);
-
-    AppColors.IsDarkMode = true;
 });
 
 Run("vietnam time formatter does not offset database local timestamps", () =>
@@ -5927,6 +5923,185 @@ Run("student dashboard loads and reloads chat unread badge", RunStudentDashboard
 Run("course chat panel advances read watermark after refresh", RunStudentChatPageReadWatermarkSourceTests);
 Run("course management and security requirements", RunCourseManagementAndSecurityTests);
 Run("api monitor receiver reassembles fragmented websocket frames", RunApiMonitorReceiverFragmentationTestsAsync);
+Run("dashboard grid styler enables double buffering on DataGridView", () =>
+{
+    using DataGridView grid = new();
+    DashboardGridStyler.Apply(grid);
+    PropertyInfo? prop = typeof(DataGridView).GetProperty("DoubleBuffered", BindingFlags.Instance | BindingFlags.NonPublic);
+    AssertTrue(prop != null, "DataGridView.DoubleBuffered property must exist");
+    AssertTrue((bool)(prop!.GetValue(grid) ?? false), "DashboardGridStyler.Apply must enable DoubleBuffered");
+});
+Run("theme tokens enforce light mode only and tab cache reuses controls", () =>
+{
+    AppColors.IsDarkMode = true;
+    AssertTrue(!AppColors.IsDarkMode, "Dark Mode must remain disabled");
+    AssertEqual(ColorPalette.LightMode.Base, MetaTheme.Colors.FormBg);
+    AssertEqual(ColorPalette.LightMode.Base, ColorPalette.DarkMode.Base);
+    AssertEqual(ColorPalette.LightMode.Secondary, ColorPalette.DarkMode.Secondary);
+    AssertTrue(ColorPalette.LightMode.Base.GetBrightness() > 0.8f, "ColorPalette.LightMode.Base must be light");
+
+    string topbarSource = File.ReadAllText(Path.Combine(RepoRoot(), "CourseGuard", "CourseGuard", "Frontend", "Theme", "TopbarPanel.cs"));
+    AssertTrue(!topbarSource.Contains("DrawThemeIcon") && !topbarSource.Contains("Chuyển sang Dark"),
+        "TopbarPanel must not render any Dark Mode toggle button");
+
+    using Panel host = new();
+    using DashboardTabCache cache = new(host);
+    int createdCount = 0;
+    UserControl tabA = cache.ShowCachedPage("A", () => { createdCount++; return new UserControl { Name = "A" }; });
+    UserControl tabB = cache.ShowCachedPage("B", () => { createdCount++; return new UserControl { Name = "B" }; });
+
+    cache.OnThemeToggled();
+    UserControl tabA2 = cache.ShowCachedPage("A", () => { createdCount++; return new UserControl { Name = "A2" }; });
+    AssertEqual(2, createdCount);
+    AssertTrue(ReferenceEquals(tabA, tabA2), "DashboardTabCache must reuse cached UserControl instance");
+    AssertTrue(tabA.Visible && !tabB.Visible, "Only active cached tab should remain visible");
+    AssertEqual(AppColors.BgBase, tabA.BackColor);
+
+    // Transient page hides cached tabs and is disposed when returning to a cached tab.
+    UserControl transient = new() { Name = "Transient" };
+    cache.ShowTransientPage(transient);
+    AssertTrue(transient.Visible && !tabA.Visible, "Transient page should hide cached tab");
+    cache.ShowCachedPage("B", () => new UserControl());
+    AssertTrue(transient.IsDisposed, "Switching back to cached tab must dispose prior transient page");
+
+    // InvalidatePage disposes and forces recreation on next navigation.
+    cache.InvalidatePage("A");
+    AssertTrue(tabA.IsDisposed, "InvalidatePage must dispose evicted tab");
+
+    // BeginNavigationToken cancels previous navigation token.
+    CancellationToken token1 = cache.BeginNavigationToken();
+    CancellationToken token2 = cache.BeginNavigationToken();
+    AssertTrue(token1.IsCancellationRequested && !token2.IsCancellationRequested,
+        "BeginNavigationToken must cancel prior token");
+});
+Run("checkbox grids keep ReadOnly false after DashboardGridStyler.Apply", () =>
+{
+    using DataGridView readOnlyGrid = new();
+    readOnlyGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Text" });
+    DashboardGridStyler.Apply(readOnlyGrid);
+    AssertTrue(readOnlyGrid.ReadOnly, "Normal grid without checkboxes remains ReadOnly");
+
+    using DataGridView checkboxGrid = new();
+    checkboxGrid.Columns.Add(new DataGridViewCheckBoxColumn { Name = "Select", ReadOnly = true });
+    checkboxGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Cau hoi", ReadOnly = true });
+    checkboxGrid.ReadOnly = true;
+    checkboxGrid.SelectionMode = DataGridViewSelectionMode.CellSelect;
+    DashboardGridStyler.Apply(checkboxGrid);
+    AssertTrue(!checkboxGrid.ReadOnly, "DashboardGridStyler.Apply must reset ReadOnly=false when checkbox column exists");
+    AssertTrue(!checkboxGrid.Columns["Select"]!.ReadOnly, "Select checkbox column must be reset to ReadOnly=false");
+    AssertTrue(checkboxGrid.Columns["Cau hoi"]!.ReadOnly, "Text column must stay ReadOnly=true");
+
+    using DataGridView editableTaggedGrid = new() { Tag = "editable", ReadOnly = true };
+    DashboardGridStyler.Apply(editableTaggedGrid);
+    AssertTrue(!editableTaggedGrid.ReadOnly, "Grid tagged editable must stay ReadOnly=false before columns are added");
+});
+Run("course detail scroll helper enables AutoScroll and mouse wheel scrolling", () =>
+{
+    AssertTrue(!MouseWheelScrollHelper.ScrollByDelta(null, -120), "Null container must safely return false");
+
+    using Panel container = new() { Size = new System.Drawing.Size(320, 140) };
+    Label childLabel = new() { Location = new System.Drawing.Point(8, 8), Size = new System.Drawing.Size(280, 320), Text = "Course info" };
+    container.Controls.Add(childLabel);
+    container.AutoScrollMinSize = new System.Drawing.Size(0, 340);
+    container.AutoScroll = false;
+    AssertTrue(!MouseWheelScrollHelper.ScrollByDelta(container, -120), "AutoScroll=false must not scroll");
+    MouseWheelScrollHelper.Enable(container);
+    AssertTrue(container.AutoScroll, "MouseWheelScrollHelper.Enable must enable AutoScroll");
+    AssertTrue(!MouseWheelScrollHelper.ScrollByDelta(container, 0), "Zero delta must return false");
+    container.CreateControl();
+    bool scrolledDown = MouseWheelScrollHelper.ScrollByDelta(container, -120);
+    AssertTrue(scrolledDown && (-container.AutoScrollPosition.Y > 0 || container.VerticalScroll.Value > 0),
+        "ScrollByDelta negative delta must scroll down");
+    bool scrolledUp = MouseWheelScrollHelper.ScrollByDelta(container, 120);
+    AssertTrue(scrolledUp, "ScrollByDelta positive delta must scroll back up");
+
+    foreach (string relPath in new[]
+    {
+        Path.Combine("CourseGuard", "CourseGuard", "Frontend", "UserControls", "Student", "UC_CourseList.cs"),
+        Path.Combine("CourseGuard", "CourseGuard", "Frontend", "UserControls", "Student", "UC_MyCourses.cs"),
+        Path.Combine("CourseGuard", "CourseGuard", "Frontend", "UserControls", "Teacher", "UC_TeacherCourses.cs"),
+        Path.Combine("CourseGuard", "CourseGuard", "Frontend", "Forms", "Admin", "CourseManageModal.cs")
+    })
+    {
+        string src = File.ReadAllText(Path.Combine(RepoRoot(), relPath));
+        AssertTrue(src.Contains("MouseWheelScrollHelper.Enable"), $"{relPath} must wire MouseWheelScrollHelper.Enable");
+    }
+});
+Run("frontend contains zero emoji literals or escapes", () =>
+{
+    string frontendDir = Path.Combine(RepoRoot(), "CourseGuard", "CourseGuard", "Frontend");
+    var literalEmoji = new System.Text.RegularExpressions.Regex(@"[\u2300-\u23FF\u2600-\u27BF\u2B50-\u2B55\uFE0F]|[\uD83C-\uDBFF][\uDC00-\uDFFF]");
+    var escapeEmoji = new System.Text.RegularExpressions.Regex(@"\\u(?:2[367B][0-9a-fA-F]{2}|D83[C-F]|FE0F)|\\u\{1[0-9a-fA-F]{4}\}|\\U0001[0-9a-fA-F]{4}|&#(?:x1[0-9a-fA-F]{4}|12[789]\d{3}|13\d{4});", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    string[] exts = { ".cs", ".js", ".html", ".css" };
+    var offenders = new List<string>();
+    foreach (string file in Directory.EnumerateFiles(frontendDir, "*.*", SearchOption.AllDirectories))
+    {
+        if (!exts.Contains(Path.GetExtension(file), StringComparer.OrdinalIgnoreCase)) continue;
+        string text = File.ReadAllText(file);
+        if (literalEmoji.IsMatch(text) || escapeEmoji.IsMatch(text))
+            offenders.Add(Path.GetRelativePath(frontendDir, file));
+    }
+    AssertTrue(offenders.Count == 0, "Frontend must not contain emoji characters: " + string.Join(", ", offenders));
+});
+
+Run("single instance guard prevents multiple app instances and activates existing window", () =>
+{
+    string programSource = File.ReadAllText(Path.Combine(RepoRoot(), "CourseGuard", "CourseGuard", "Frontend", "Program.cs"));
+    string guardSource = File.ReadAllText(Path.Combine(RepoRoot(), "CourseGuard", "CourseGuard", "Frontend", "Helpers", "SingleInstanceGuard.cs"));
+
+    AssertTrue(programSource.Contains("SingleInstanceGuard.TryAcquire()"), "Program.Main must acquire single-instance mutex");
+    AssertTrue(programSource.Contains("SingleInstanceGuard.SignalExistingInstance()"), "Second instance must signal existing instance before exiting");
+    AssertTrue(guardSource.Contains("SetForegroundWindow") && guardSource.Contains("ShowWindow"), "SingleInstanceGuard must restore and focus open window");
+
+    Type guardType = typeof(CourseGuard.Frontend.Forms.Student.DoExamForm).Assembly.GetType("CourseGuard.Frontend.Helpers.SingleInstanceGuard")
+        ?? throw new InvalidOperationException("SingleInstanceGuard type must exist");
+    MethodInfo tryAcquire = guardType.GetMethod("TryAcquire", BindingFlags.Public | BindingFlags.Static)
+        ?? throw new InvalidOperationException("TryAcquire must exist");
+
+    using var first = tryAcquire.Invoke(null, null) as IDisposable
+        ?? throw new InvalidOperationException("First TryAcquire must succeed");
+    object? second = tryAcquire.Invoke(null, null);
+    AssertTrue(second is null, "Second TryAcquire in same session must return null while first holds mutex");
+});
+
+Run("random exam builder and button use accented Vietnamese text", () =>
+{
+    string randomDialog = File.ReadAllText(Path.Combine(RepoRoot(), "CourseGuard", "CourseGuard", "Frontend", "Forms", "Teacher", "RandomExamBuilderDialog.cs"));
+    string questionsDialog = File.ReadAllText(Path.Combine(RepoRoot(), "CourseGuard", "CourseGuard", "Frontend", "Forms", "Teacher", "TeacherExamQuestionsDialog.cs"));
+
+    AssertFalse(questionsDialog.Contains("Tao ngau nhien"), "Question dialog button must use Vietnamese diacritics");
+    AssertTrue(questionsDialog.Contains("Tạo ngẫu nhiên"), "Question dialog button must say Tạo ngẫu nhiên");
+    AssertFalse(randomDialog.Contains("Tao de ngau nhien"), "Random dialog title must use Vietnamese diacritics");
+    AssertFalse(randomDialog.Contains("Xem truoc"), "Preview button must use Vietnamese diacritics");
+    AssertFalse(randomDialog.Contains("Them vao de"), "Add button must use Vietnamese diacritics");
+    AssertTrue(randomDialog.Contains("Tạo đề ngẫu nhiên") && randomDialog.Contains("Xem trước") && randomDialog.Contains("Thêm vào đề"),
+        "RandomExamBuilderDialog must use accented Vietnamese labels");
+});
+
+Run("do exam question buttons disable ellipsis and reserve width for numbers over 10", () =>
+{
+    string doExam = File.ReadAllText(Path.Combine(RepoRoot(), "CourseGuard", "CourseGuard", "Frontend", "Forms", "Student", "DoExamForm.cs"));
+    AssertTrue(doExam.Contains("AutoEllipsis = false") && doExam.Contains("Padding = Padding.Empty") && doExam.Contains("Width = 44"),
+        "DoExamForm question buttons must fit multi-digit numbers without ellipsis");
+});
+
+Run("exam score editing is blocked for teachers and exposed only to admins", () =>
+{
+    string teacherResults = File.ReadAllText(Path.Combine(RepoRoot(), "CourseGuard", "CourseGuard", "Frontend", "UserControls", "Teacher", "UC_TeacherResults.cs"));
+    string teacherApi = File.ReadAllText(Path.Combine(RepoRoot(), "CourseGuard", "CourseGuard.Server", "TeacherApi.cs"));
+    string reportsApi = File.ReadAllText(Path.Combine(RepoRoot(), "CourseGuard", "CourseGuard.Server", "ReportsApi.cs"));
+    string adminReports = File.ReadAllText(Path.Combine(RepoRoot(), "CourseGuard", "CourseGuard", "Frontend", "UserControls", "Admin", "UC_AdminReports.cs"));
+    string submissionsDialog = File.ReadAllText(Path.Combine(RepoRoot(), "CourseGuard", "CourseGuard", "Frontend", "Forms", "Teacher", "TeacherSubmissionsDialog.cs"));
+
+    AssertTrue(teacherResults.Contains("EditButton.Visible = false"), "Teacher results must hide Update Score button");
+    AssertTrue(teacherApi.Contains("MapPost(\"/UpdateScore\", () => Results.Forbid())"), "Teacher API must forbid exam score updates");
+    AssertTrue(reportsApi.Contains("MapPost(\"/admin/exam-scores/update\"") && reportsApi.Contains("RequireRole(\"ADMIN\")"),
+        "Admin reports API must provide ADMIN-only exam score update endpoint");
+    AssertTrue(adminReports.Contains("Cập nhật điểm thi") && adminReports.Contains("Bảng điểm bài thi"),
+        "Admin reports UI must support updating exam scores");
+    AssertTrue(submissionsDialog.Contains("_btnSaveGrade") && submissionsDialog.Contains("UpdateGradeAsync"),
+        "Teacher assignment grading must remain available");
+});
 TestRunner.PrintSummary();
 
 Console.WriteLine(Environment.ExitCode == 0 ? "Feature tests passed." : "Feature tests failed.");

@@ -218,12 +218,6 @@ namespace CourseGuard.Frontend.Forms.Student
                 return;
             }
 
-            if (!StudentScreenStreamClient.IsCameraAvailable())
-            {
-                ShowErrorAndClose("Bài kiểm tra yêu cầu bật camera để giáo viên giám sát. Vui lòng kết nối webcam rồi vào làm bài lại.");
-                return;
-            }
-
             // --- Startup Anti-Cheat Checks ---
             //if (AntiCheatEngine.HasMultipleScreens())
             //{
@@ -506,9 +500,13 @@ namespace CourseGuard.Frontend.Forms.Student
                 {
                     Text = _session.Questions[i].DisplayOrder.ToString(),
                     Tag = i,
-                    Width = 40,
+                    Width = 44,
                     Height = 40,
-                    Margin = new Padding(5),
+                    Margin = new Padding(4),
+                    Padding = Padding.Empty,
+                    AutoEllipsis = false,
+                    TextAlign = ContentAlignment.MiddleCenter,
+                    Font = new Font("Segoe UI", 9.5F, FontStyle.Bold),
                     FlatStyle = FlatStyle.Flat,
                     BackColor = Color.White,
                     Cursor = Cursors.Hand

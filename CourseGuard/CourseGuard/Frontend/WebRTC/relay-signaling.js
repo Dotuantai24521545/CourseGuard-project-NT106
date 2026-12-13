@@ -18,7 +18,11 @@
             this.maxReconnectAttempts = 8;
             this.reconnectDelayMs = 1000;
             this.maxReconnectDelayMs = 10000;
+            this.heartbeatIntervalMs = 25000;
+            this.heartbeatTimer = null;
+            this.lastRttMs = null;
             this.pendingMessages = [];
+            this.connectReject = null;
         }
 
         get senderId() {
@@ -37,6 +41,7 @@
         async stop() {
             this.manuallyStopped = true;
             this.started = false;
+            this.#stopHeartbeat();
             this.pendingMessages.length = 0;
             this.handlers.clear();
             this.reconnectHandlers.clear();
@@ -49,6 +54,8 @@
 
             const socket = this.socket;
             this.socket = null;
+            this.connectReject?.(new Error("Đã dừng kết nối lớp học."));
+            this.connectReject = null;
             if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
                 socket.close(1000, "CourseGuard classroom leaving");
             }
@@ -94,6 +101,10 @@
             if (this.manuallyStopped) {
                 return;
             }
+            if (["offer", "answer", "ice-candidate", "participant-join", "participant-leave", "ping"].includes(type)
+                || String(type).startsWith("media-relay-")) {
+                return;
+            }
             this.pendingMessages.push(message);
             // While a reconnect is scheduled, queue only: a second parallel connect would open a duplicate socket.
             if (this.reconnectAttempts === 0 && (!this.socket || this.socket.readyState === WebSocket.CLOSED)) {
@@ -106,6 +117,7 @@
             await new Promise((resolve, reject) => {
                 const socket = new WebSocket(url);
                 this.socket = socket;
+                this.connectReject = reject;
 
                 const timeoutId = window.setTimeout(() => {
                     reject(new Error("Máy chủ lớp học không phản hồi khi kết nối."));
@@ -124,6 +136,8 @@
                     this.everConnected = true;
                     this.started = true;
                     this.reconnectAttempts = 0;
+                    this.connectReject = null;
+                    this.#startHeartbeat(socket);
                     this.log(isReconnect ? "Đã kết nối lại máy chủ lớp học." : "Đã kết nối máy chủ lớp học.");
                     this.#flushPendingMessages();
                     if (isReconnect) {
@@ -135,7 +149,9 @@
                 };
 
                 socket.onmessage = (event) => {
-                    void this.#handleMessage(event.data);
+                    if (this.socket === socket) {
+                        void this.#handleMessage(socket, event.data);
+                    }
                 };
 
                 socket.onerror = () => {
@@ -150,6 +166,8 @@
                     }
                     const wasOpen = this.started;
                     this.started = false;
+                    this.#stopHeartbeat();
+                    this.connectReject = null;
                     if (this.manuallyStopped) {
                         return;
                     }
@@ -264,9 +282,32 @@
             }
         }
 
-        async #handleMessage(data) {
+        #startHeartbeat(socket) {
+            this.#stopHeartbeat();
+            if (typeof window?.setInterval !== "function") return;
+            this.heartbeatTimer = window.setInterval(() => {
+                if (this.socket !== socket || socket.readyState !== WebSocket.OPEN) {
+                    this.#stopHeartbeat();
+                    return;
+                }
+                try {
+                    socket.send(JSON.stringify({ signal_type: "ping", ts: Date.now() }));
+                } catch {
+                    // onclose handles reconnect.
+                }
+            }, this.heartbeatIntervalMs);
+        }
+
+        #stopHeartbeat() {
+            if (this.heartbeatTimer !== null) {
+                window?.clearInterval?.(this.heartbeatTimer);
+                this.heartbeatTimer = null;
+            }
+        }
+
+        async #handleMessage(socket, data) {
             const text = await this.#readMessageText(data);
-            if (!text) {
+            if (!text || this.socket !== socket || this.manuallyStopped) {
                 return;
             }
 
@@ -275,6 +316,13 @@
                 row = JSON.parse(text);
             } catch {
                 this.log("Bỏ qua relay message không phải JSON.");
+                return;
+            }
+
+            if (row?.signal_type === "pong") {
+                if (typeof row.ts === "number") {
+                    this.lastRttMs = Math.max(0, Date.now() - row.ts);
+                }
                 return;
             }
 

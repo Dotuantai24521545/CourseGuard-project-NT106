@@ -58,6 +58,7 @@ class FakeElement {
     get srcObject() { return this._src; }
     set srcObject(value) { this._src = value; this.paused = !(value && this.autoplay); }
     addEventListener(type, handler) { this.listeners[type] = handler; }
+    setAttribute() { }
     click() { this.listeners.click?.({ stopPropagation() { } }); }
     play() { this.paused = false; return Promise.resolve(); }
     pause() { this.paused = true; }
@@ -88,7 +89,8 @@ function fakeDocument() {
         mediaCanvas: new FakeElement("div", true),
         mainStage: new FakeElement("div", true),
         filmstrip: new FakeElement("div", true),
-        resumeAudio: new FakeElement("button", true)
+        resumeAudio: new FakeElement("button", true),
+        btnDockChat: new FakeElement("button", true)
     };
     roots.resumeAudio.hidden = true;
     const body = new FakeElement("body", true);
@@ -112,6 +114,7 @@ function fakeDocument() {
             created.push(element);
             return element;
         },
+        createElementNS: (_ns, tag) => new FakeElement(tag),
         roots,
         tile: (key) => [...created].reverse().find((e) => e.tagName === "ARTICLE" && e.dataset.peerId === key) || null
     };
@@ -220,7 +223,7 @@ async function loadClassroom(role, devices, extraConfig = {}) {
         async stop() { }
     }
     const sandbox = {
-        console, setTimeout: (fn, ms) => setTimeout(fn, ms === 2500 || ms === 12000 ? 60 : ms), clearTimeout, Promise,
+        console, setTimeout: (fn, ms) => setTimeout(fn, (ms === 2500 || ms === 12000 || (extraConfig._fastRelayFallback && ms === 6000)) ? 60 : ms), clearTimeout, Promise,
         document,
         navigator: {
             mediaDevices: {
@@ -637,7 +640,7 @@ async function studentSeesTeacherPinnedAndCanUnpin() {
     const gridLayout = !page.document.roots.mediaCanvas.classList.contains("pinned-layout");
     pinButtonOf(page, "2").click();
     const selfPinned = layoutOf(page);
-    check(pinnedAtStart.stage.join() === "1" && pinnedAtStart.strip.join() === "2" && markedPinned && label === "📌 Bỏ ghim",
+    check(pinnedAtStart.stage.join() === "1" && pinnedAtStart.strip.join() === "2" && markedPinned && label.includes("Bỏ ghim"),
         "classroom: a student joins with the teacher pinned on the stage and the others beside it",
         `stage=${pinnedAtStart.stage}, strip=${pinnedAtStart.strip}, button=${label}`);
     check(unpinned.stage.length === 2 && unpinned.strip.length === 0 && gridLayout,
@@ -690,6 +693,207 @@ async function tilesShowRoleLabels() {
         `teacher=${label("1")}, self=${label("2")}, screen=${label("teacher-screen")}`);
 }
 
+async function newerConnectionEpochResetsPeerAndIgnoresStaleLeave() {
+    const page = await loadClassroom("teacher", ["audio", "video"]);
+    page.deliver({ ...fromStudent("participant-join", { n: "S", r: "student", c: 1, m: 1 }), connection_epoch: 1 });
+    await delay(120);
+    const firstPeer = page.peers[0];
+    const firstOffers = page.sent.filter((s) => s.type === "offer").length;
+
+    page.deliver({ ...fromStudent("participant-join", { n: "S", r: "student", c: 1, m: 1 }), connection_epoch: 2 });
+    await delay(120);
+    const secondOffers = page.sent.filter((s) => s.type === "offer").length;
+
+    page.deliver({ ...fromStudent("participant-leave", { n: "S", reason: "disconnected" }), connection_epoch: 1 });
+    await delay(60);
+
+    const tileStillPresent = !!page.document.tile("2");
+    check(firstOffers >= 1 && secondOffers > firstOffers && page.peers.length === 2 && firstPeer !== page.peers[1] && tileStillPresent,
+        "classroom: newer connection_epoch resets the old peer and ignores stale epoch-1 leave",
+        `firstOffers=${firstOffers}, secondOffers=${secondOffers}, peers=${page.peers.length}, tileStillPresent=${tileStillPresent}`);
+}
+
+async function iceRestartRetriesMoreThanOnceOnRepeatedFailure() {
+    const page = await loadClassroom("teacher", ["audio", "video"]);
+    page.deliver(fromStudent("participant-join", { n: "S", r: "student", c: 1, m: 1 }));
+    await delay(120);
+    const peer = page.peers[0];
+    let restartCalls = 0;
+    peer.restartIce = () => { restartCalls++; };
+    page.deliver(fromStudent("answer", { type: "answer", sdp: "answer-1" }));
+    await delay(80);
+
+    peer.connectionState = "failed";
+    peer.onconnectionstatechange?.();
+    await delay(100);
+    page.deliver(fromStudent("answer", { type: "answer", sdp: "answer-2" }));
+    await delay(80);
+    peer.connectionState = "failed";
+    peer.onconnectionstatechange?.();
+    await delay(100);
+
+    check(restartCalls >= 2,
+        "classroom: watchPeerConnection retries ICE restart more than once when connection keeps failing",
+        `restartCalls=${restartCalls}`);
+}
+
+async function relaySignalingDropsStaleHandshakeSignalsWhileOffline() {
+    const relayPath = path.join(__dirname, "../../CourseGuard/CourseGuard/Frontend/WebRTC/relay-signaling.js");
+    const relaySource = fs.readFileSync(relayPath, "utf8");
+    const createdSockets = [];
+    class FakeWebSocket {
+        constructor(url) {
+            this.url = url;
+            this.readyState = FakeWebSocket.CONNECTING;
+            this.sent = [];
+            createdSockets.push(this);
+        }
+        send(data) { this.sent.push(data); }
+        close() { this.readyState = FakeWebSocket.CLOSED; }
+    }
+    FakeWebSocket.CONNECTING = 0;
+    FakeWebSocket.OPEN = 1;
+    FakeWebSocket.CLOSED = 3;
+
+    const sandbox = {
+        window: { setTimeout, clearTimeout, setInterval, clearInterval },
+        WebSocket: FakeWebSocket,
+        Blob: class { },
+        ArrayBuffer,
+        TextDecoder,
+        Date,
+        Math,
+        console
+    };
+    sandbox.window.window = sandbox.window;
+    vm.runInNewContext(relaySource, sandbox);
+
+    const client = new sandbox.window.CourseGuardRelaySignaling({
+        apiMode: false,
+        relayWsUrl: "ws://localhost:8080/relay",
+        roomId: "r1",
+        sessionId: 1,
+        userId: 10,
+        role: "student",
+        displayName: "S"
+    });
+    const startPromise = client.start();
+    await Promise.resolve();
+    const sock1 = createdSockets[0];
+    sock1.readyState = FakeWebSocket.OPEN;
+    sock1.onopen();
+    await startPromise;
+
+    sock1.readyState = FakeWebSocket.CLOSED;
+    client.reconnectAttempts = 1;
+    await client.send("offer", { type: "offer", sdp: "stale" }, "2");
+    await client.send("answer", { type: "answer", sdp: "stale" }, "2");
+    await client.send("ice-candidate", { candidate: "c1" }, "2");
+    await client.send("participant-join", { n: "S" });
+    await client.send("participant-leave", { n: "S" });
+    await client.send("ping", { ts: 1 });
+    await client.send("media-relay-start", {}, "2");
+    await client.send("media-relay-stop", {}, "2");
+    await client.send("media-relay-video", { f: "data:image/jpeg;base64,abc" }, "2");
+    await client.send("media-state", { m: 0, c: 0 });
+
+    const queuedTypes = client.pendingMessages.map((m) => JSON.parse(m).signal_type);
+    await client.stop();
+    check(!queuedTypes.includes("offer") && !queuedTypes.includes("answer") && !queuedTypes.includes("ice-candidate")
+        && !queuedTypes.includes("participant-join") && !queuedTypes.includes("participant-leave") && !queuedTypes.includes("ping")
+        && !queuedTypes.includes("media-relay-start") && !queuedTypes.includes("media-relay-stop") && !queuedTypes.includes("media-relay-video")
+        && queuedTypes.includes("media-state"),
+        "relay-signaling: drops stale handshake/ICE/relay messages while offline but keeps state updates",
+        `queuedTypes=${JSON.stringify(queuedTypes)}`);
+}
+
+async function mediaRelayFallbackActivatesOnIceFailureAndStopsOnRecovery() {
+    const page = await loadClassroom("teacher", ["audio", "video"]);
+    page.deliver(fromStudent("participant-join", { n: "S", r: "student", c: 1, m: 1 }));
+    await delay(120);
+    const peer = page.peers[0];
+    page.deliver(fromStudent("answer", { type: "answer", sdp: "answer-1" }));
+    await delay(60);
+
+    // Exhaust ICE restart attempts by failing repeatedly.
+    for (let i = 0; i < 4; i++) {
+        peer.connectionState = "failed";
+        peer.onconnectionstatechange?.();
+        await delay(90);
+        if (peer.signalingState === "have-local-offer") {
+            page.deliver(fromStudent("answer", { type: "answer", sdp: `answer-${i + 2}` }));
+            await delay(40);
+        }
+    }
+
+    const relayStarted = page.sent.some((s) => s.type === "media-relay-start" && s.receiverId === "2");
+    // Malformed non-data:image URL must be ignored; valid frame renders relay-video.
+    page.deliver(fromStudent("media-relay-video", { f: "javascript:alert(1)" }));
+    page.deliver(fromStudent("media-relay-video", { f: "data:image/jpeg;base64,testframe" }));
+    // Student spoofed screen-share-state must be ignored.
+    page.deliver(fromStudent("screen-share-state", { sharing: true, ownerId: "2" }));
+    await delay(40);
+    const tile = page.document.tile("2");
+    const relayImg = tile?.querySelector(".relay-video");
+    const hasRelayFrame = relayImg?.src === "data:image/jpeg;base64,testframe" && tile?.classList.contains("relay-active");
+    const spoofBlocked = !page.document.tile("teacher-screen");
+
+    // Recover WebRTC connection -> relay mode stops cleanly.
+    peer.connectionState = "connected";
+    peer.onconnectionstatechange?.();
+    await delay(40);
+    const relayStopped = page.sent.some((s) => s.type === "media-relay-stop" && s.receiverId === "2");
+    const relayCleared = !tile?.classList.contains("relay-active");
+
+    check(relayStarted && hasRelayFrame && spoofBlocked && relayStopped && relayCleared,
+        "classroom: activates WebSocket media relay fallback on ICE failure and disables it when WebRTC connects",
+        `relayStarted=${relayStarted}, hasRelayFrame=${hasRelayFrame}, spoofBlocked=${spoofBlocked}, relayStopped=${relayStopped}, relayCleared=${relayCleared}`);
+}
+
+async function mediaRelayFallbackActivatesOnStalledConnectingPeer() {
+    const page = await loadClassroom("teacher", ["audio", "video"], { _fastRelayFallback: true });
+    page.deliver(fromStudent("participant-join", { n: "S", r: "student", c: 1, m: 1 }));
+    await delay(20);
+    const peer = page.peers[0];
+    peer.connectionState = "connecting";
+    peer.onconnectionstatechange?.();
+    await delay(100);
+
+    const relayStarted = page.sent.some((s) => s.type === "media-relay-start" && s.receiverId === "2");
+    peer.connectionState = "connected";
+    peer.onconnectionstatechange?.();
+    await delay(30);
+    const relayStopped = page.sent.some((s) => s.type === "media-relay-stop" && s.receiverId === "2");
+    await page.api.cleanup();
+
+    check(relayStarted && relayStopped,
+        "classroom: activates media relay fallback when peer stalls in connecting state",
+        `relayStarted=${relayStarted}, relayStopped=${relayStopped}`);
+}
+
+async function dockHasChatIconWithoutRoomOrRelayText() {
+    const html = fs.readFileSync(path.join(__dirname, "../../CourseGuard/CourseGuard/Frontend/WebRTC/classroom.html"), "utf8");
+    const css = fs.readFileSync(path.join(__dirname, "../../CourseGuard/CourseGuard/Frontend/WebRTC/classroom.css"), "utf8");
+    const openBraces = (css.match(/\{/g) || []).length;
+    const closeBraces = (css.match(/\}/g) || []).length;
+    const cssValid = openBraces === closeBraces && !/\.meet-dock\s*\{\s*\.meet-dock\s*\{/.test(css);
+    const hasNoExtras = !html.includes("meetRoomCode")
+        && !html.includes("btnCopyRoom")
+        && !html.includes("meetNetBadge")
+        && !html.includes("meetParticipantCount")
+        && html.includes("btnDockChat");
+
+    const page = await loadClassroom("student", ["audio", "video"]);
+    page.document.roots.btnDockChat.click();
+    const postedChatAction = page.events.some((m) => m.type === "classroom-event" && m.event === "meet-action" && m.action === "toggle-chat");
+    const hasSvg = page.document.roots.btnDockChat.children.some((c) => String(c.tagName || "").toUpperCase() === "SVG");
+    await page.api.cleanup();
+
+    check(cssValid && hasNoExtras && postedChatAction && hasSvg,
+        "classroom: compact dock renders chat icon without room/relay labels and posts toggle-chat",
+        `cssValid=${cssValid}, hasNoExtras=${hasNoExtras}, postedChatAction=${postedChatAction}, hasSvg=${hasSvg}`);
+}
+
 (async () => {
     await overlappingOffersAndCandidates();
     await teacherWithoutMicrophoneStillReceivesAudio();
@@ -712,6 +916,12 @@ async function tilesShowRoleLabels() {
     await screenShareTakesStageThenTeacherIsPinnedAgain();
     await teacherStartsWithGridAndCanPinStudent();
     await tilesShowRoleLabels();
+    await newerConnectionEpochResetsPeerAndIgnoresStaleLeave();
+    await iceRestartRetriesMoreThanOnceOnRepeatedFailure();
+    await relaySignalingDropsStaleHandshakeSignalsWhileOffline();
+    await mediaRelayFallbackActivatesOnIceFailureAndStopsOnRecovery();
+    await mediaRelayFallbackActivatesOnStalledConnectingPeer();
+    await dockHasChatIconWithoutRoomOrRelayText();
     console.log(failed ? `RESULT: ${failed} failed.` : "RESULT: all classroom page tests passed.");
     process.exit(failed ? 1 : 0);
 })();

@@ -36,8 +36,8 @@ namespace CourseGuard.Frontend.Forms.Teacher
         private readonly Button _save = TeacherTabChrome.SecondaryButton("Lưu sửa");
         private readonly Button _delete = TeacherTabChrome.DangerButton("Xóa câu");
         private readonly Button _close = TeacherTabChrome.SecondaryButton("Đóng");
-        private readonly Button _randomBuilder = TeacherTabChrome.SecondaryButton("Tao ngau nhien");
-        private readonly Button _aiGenerate = TeacherTabChrome.PrimaryButton("🤖 Tạo bằng AI");
+        private readonly Button _randomBuilder = TeacherTabChrome.SecondaryButton("Tạo ngẫu nhiên");
+        private readonly Button _aiGenerate = TeacherTabChrome.PrimaryButton("Tạo bằng AI");
         private bool _canEdit;
         private readonly int _courseId;
 

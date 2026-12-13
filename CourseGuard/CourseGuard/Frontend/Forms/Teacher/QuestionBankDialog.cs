@@ -22,9 +22,12 @@ namespace CourseGuard.Frontend.Forms.Teacher
         private readonly DataGridView _grid = new();
         private readonly ComboBox _difficulty = new();
         private readonly ComboBox _chapter = new();
+        private readonly Button _selectAll = TeacherTabChrome.SecondaryButton("Chon tat ca");
+        private readonly Button _clearAll = TeacherTabChrome.SecondaryButton("Bo chon");
         private readonly Button _add = TeacherTabChrome.PrimaryButton("Them da chon");
         private readonly Button _close = TeacherTabChrome.SecondaryButton("Dong");
         private readonly List<TeacherExamQuestionModel> _allQuestions = new();
+        private readonly HashSet<int> _selectedIds = new();
         private bool _bindingFilters;
 
         public bool QuestionsAdded { get; private set; }
@@ -57,14 +60,19 @@ namespace CourseGuard.Frontend.Forms.Teacher
             filters.Controls.Add(_difficulty);
             filters.Controls.Add(new Label { Text = "Chuong", AutoSize = true, TextAlign = System.Drawing.ContentAlignment.MiddleLeft, Padding = new Padding(14, 8, 6, 0) });
             filters.Controls.Add(_chapter);
+            _selectAll.Height = 32;
+            _selectAll.Margin = new Padding(16, 4, 6, 0);
+            _clearAll.Height = 32;
+            _clearAll.Margin = new Padding(0, 4, 0, 0);
+            filters.Controls.Add(_selectAll);
+            filters.Controls.Add(_clearAll);
             root.Controls.Add(filters, 0, 0);
 
+            _grid.Tag = "editable";
             TeacherTabChrome.StyleGrid(_grid);
             _grid.Dock = DockStyle.Fill;
             _grid.AllowUserToAddRows = false;
-            _grid.ReadOnly = false;
-            _grid.SelectionMode = DataGridViewSelectionMode.CellSelect;
-            _grid.EditMode = DataGridViewEditMode.EditOnEnter;
+            EnsureCheckBoxGridEditable();
             root.Controls.Add(_grid, 0, 1);
 
             ContentPanel.Controls.Add(root);
@@ -74,15 +82,57 @@ namespace CourseGuard.Frontend.Forms.Teacher
 
         private void WireEvents()
         {
-            _grid.CurrentCellDirtyStateChanged += (_, _) =>
+            DashboardGridStyler.WireCheckBoxCell(_grid);
+            _grid.CellValueChanged += (_, e) =>
             {
-                if (_grid.IsCurrentCellDirty && _grid.CurrentCell is DataGridViewCheckBoxCell)
-                    _grid.CommitEdit(DataGridViewDataErrorContexts.Commit);
+                if (e.RowIndex < 0 || e.ColumnIndex < 0 || _grid.Columns[e.ColumnIndex].Name != "Select")
+                    return;
+                if (int.TryParse(_grid.Rows[e.RowIndex].Cells["Id"].Value?.ToString(), out int id))
+                {
+                    bool isChecked = _grid.Rows[e.RowIndex].Cells["Select"].Value is bool b && b;
+                    if (isChecked) _selectedIds.Add(id);
+                    else _selectedIds.Remove(id);
+                }
             };
+            _selectAll.Click += (_, _) => SetAllCheckboxes(true);
+            _clearAll.Click += (_, _) => SetAllCheckboxes(false);
             _close.Click += (_, _) => Close();
             _add.Click += async (_, _) => await AddSelectedQuestionsAsync();
             _difficulty.SelectedIndexChanged += (_, _) => ApplyFilter();
             _chapter.SelectedIndexChanged += (_, _) => ApplyFilter();
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            EnsureCheckBoxGridEditable();
+        }
+
+        private void EnsureCheckBoxGridEditable()
+        {
+            _grid.ReadOnly = false;
+            _grid.SelectionMode = DataGridViewSelectionMode.CellSelect;
+            _grid.EditMode = DataGridViewEditMode.EditOnEnter;
+            if (_grid.Columns["Select"] is { } selectCol)
+                selectCol.ReadOnly = false;
+        }
+
+        private void SetAllCheckboxes(bool checkedState)
+        {
+            _grid.EndEdit();
+            _grid.SuspendLayout();
+            try
+            {
+                foreach (DataGridViewRow row in _grid.Rows)
+                {
+                    if (!row.IsNewRow && _grid.Columns.Contains("Select"))
+                        row.Cells["Select"].Value = checkedState;
+                }
+            }
+            finally
+            {
+                _grid.ResumeLayout(false);
+            }
         }
 
         private void LoadData()
@@ -97,13 +147,14 @@ namespace CourseGuard.Frontend.Forms.Teacher
         private void BuildColumns()
         {
             _grid.Columns.Clear();
-            _grid.Columns.Add(new DataGridViewCheckBoxColumn { Name = "Select", HeaderText = "Chon", Width = 50, ReadOnly = false });
+            _grid.Columns.Add(new DataGridViewCheckBoxColumn { Name = "Select", HeaderText = "Chon", Width = 64, ReadOnly = false });
             _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Id", Visible = false, ReadOnly = true });
             _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Cau hoi", HeaderText = "Cau hoi", AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill, ReadOnly = true });
             _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Dap an", HeaderText = "Dap an", Width = 80, ReadOnly = true });
             _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Diem", HeaderText = "Diem", Width = 80, ReadOnly = true });
             _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Do kho", HeaderText = "Do kho", Width = 100, ReadOnly = true });
             _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Chuong", HeaderText = "Chuong", Width = 140, ReadOnly = true });
+            EnsureCheckBoxGridEditable();
         }
 
         private void BindFilters()
@@ -148,17 +199,26 @@ namespace CourseGuard.Frontend.Forms.Teacher
 
         private void BindGrid(IEnumerable<TeacherExamQuestionModel> questions)
         {
-            _grid.Rows.Clear();
-            foreach (var q in questions)
+            _grid.SuspendLayout();
+            try
             {
-                _grid.Rows.Add(false, q.Id, q.QuestionText, q.CorrectOption, q.Points.ToString("0.##"), q.Difficulty, q.Chapter ?? string.Empty);
-            }
+                _grid.Rows.Clear();
+                foreach (var q in questions)
+                {
+                    _grid.Rows.Add(_selectedIds.Contains(q.Id), q.Id, q.QuestionText, q.CorrectOption, q.Points.ToString("0.##"), q.Difficulty, q.Chapter ?? string.Empty);
+                }
 
-            _grid.ClearSelection();
+                _grid.ClearSelection();
+            }
+            finally
+            {
+                _grid.ResumeLayout(false);
+            }
         }
 
         private async System.Threading.Tasks.Task AddSelectedQuestionsAsync()
         {
+            _grid.EndEdit();
             var selectedIds = new List<int>();
             foreach (DataGridViewRow row in _grid.Rows)
             {
@@ -176,6 +236,8 @@ namespace CourseGuard.Frontend.Forms.Teacher
             {
                 _add.Enabled = false;
                 int addedCount = await _controller.AddQuestionsFromBankAsync(_teacherId, _examId, _courseId, selectedIds);
+                if (IsDisposed)
+                    return;
                 if (addedCount <= 0)
                 {
                     QuestionsAdded = false;

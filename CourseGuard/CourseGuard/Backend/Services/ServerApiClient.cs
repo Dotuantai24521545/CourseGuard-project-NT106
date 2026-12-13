@@ -20,7 +20,7 @@ public static class ServerApiClient
     private static readonly CookieContainer Cookies = new();
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     { PreferredObjectCreationHandling = System.Text.Json.Serialization.JsonObjectCreationHandling.Populate };
-    private static readonly Lazy<HttpClient> Transport = new(() => CreateTransport(TimeSpan.FromSeconds(45)));
+    private static readonly Lazy<HttpClient> Transport = new(() => CreateTransport(TimeSpan.FromSeconds(60)));
     private static readonly Lazy<HttpClient> AiQuestionsTransport = new(() => CreateTransport(TimeSpan.FromSeconds(95)));
 
     private static HttpClient CreateTransport(TimeSpan timeout)
@@ -107,12 +107,15 @@ public static class ServerApiClient
         await EnsureSuccess(response, ct).ConfigureAwait(false);
         return (await response.Content.ReadFromJsonAsync<T>(JsonOptions, ct).ConfigureAwait(false))!;
     }
-    internal static async Task<T> PostAiQuestionsAsync<T>(object value, CancellationToken ct)
+    internal static Task<T> PostAiQuestionsAsync<T>(object value, CancellationToken ct) =>
+        PostAiAsync<T>("api/ai/questions", value, ct);
+
+    internal static async Task<T> PostAiAsync<T>(string path, object value, CancellationToken ct)
     {
         try
         {
-            using var response = await AiQuestionsTransport.Value.PostAsJsonAsync("api/ai/questions", value, ct).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode && (int)response.StatusCode >= 500
+            using var response = await AiQuestionsTransport.Value.PostAsJsonAsync(path, value, ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode
                 && await ReadServerErrorAsync(response, ct).ConfigureAwait(false) is { } error)
                 throw new InvalidOperationException(error);
             await EnsureSuccess(response, ct).ConfigureAwait(false);
@@ -130,10 +133,12 @@ public static class ServerApiClient
     }
     private static async Task EnsureSuccess(HttpResponseMessage response, CancellationToken ct)
     {
-        if (response.StatusCode == HttpStatusCode.BadRequest && await ReadServerErrorAsync(response, ct).ConfigureAwait(false) is { } serverError)
-            throw new InvalidOperationException(serverError);
         if (response.StatusCode == HttpStatusCode.Forbidden)
             throw new ServerAccessDeniedException("Bạn không có quyền thực hiện thao tác này.");
+        if (!response.IsSuccessStatusCode
+            && response.StatusCode != HttpStatusCode.Unauthorized
+            && await ReadServerErrorAsync(response, ct).ConfigureAwait(false) is { } serverError)
+            throw new InvalidOperationException(serverError);
         if (!response.IsSuccessStatusCode)
             throw new InvalidOperationException(response.StatusCode switch
             {

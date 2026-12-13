@@ -43,7 +43,7 @@ namespace CourseGuard.Frontend.UserControls.Student
             this.lblTitle.Name = "lblTitle";
             this.lblTitle.Size = new System.Drawing.Size(330, 37);
             this.lblTitle.TabIndex = 0;
-            this.lblTitle.Text = "\U0001F50D Duyệt khóa học mới";
+            this.lblTitle.Text = "Duyệt khóa học mới";
             // 
             // txtSearch
             // 
@@ -94,7 +94,7 @@ namespace CourseGuard.Frontend.UserControls.Student
             this.btnViewDetails.Name = "btnViewDetails";
             this.btnViewDetails.Size = new System.Drawing.Size(120, 35);
             this.btnViewDetails.TabIndex = 4;
-            this.btnViewDetails.Text = "📋 Chi tiết";
+            this.btnViewDetails.Text = "Chi tiết";
             this.btnViewDetails.UseVisualStyleBackColor = false;
             // 
             // btnJoin
@@ -109,7 +109,7 @@ namespace CourseGuard.Frontend.UserControls.Student
             this.btnJoin.Name = "btnJoin";
             this.btnJoin.Size = new System.Drawing.Size(140, 35);
             this.btnJoin.TabIndex = 3;
-            this.btnJoin.Text = "📝 Đăng ký";
+            this.btnJoin.Text = "Đăng ký";
             this.btnJoin.UseVisualStyleBackColor = false;
             // 
             // dgvCourses

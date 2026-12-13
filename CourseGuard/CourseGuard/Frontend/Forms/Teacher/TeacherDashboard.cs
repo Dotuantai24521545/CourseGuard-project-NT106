@@ -39,6 +39,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
         private readonly List<CourseSelectorItem> _courseSelectorItems = new();
         private readonly List<int> _recentCourseIds = new();
         private Dictionary<string, Func<UserControl>> _routes = new();
+        private DashboardTabCache _tabCache = null!;
         private CourseFirstSidebarControl _sidebar = null!;
         private TopbarPanel _topbar = null!;
         private Panel _rightPanel = null!;
@@ -67,10 +68,10 @@ namespace CourseGuard.Frontend.Forms.Teacher
             string avatarPath = profile?.AvatarPath ?? UserSessionContext.CurrentAvatarPath;
             UserSessionContext.UpdateProfile(_teacherName, avatarPath);
 
-            AppColors.IsDarkMode = false;
             InitializeComponent();
             SearchFocusManager.Install(this);
             BuildStudentStyleShell();
+            _tabCache = new DashboardTabCache(_content);
             InitializeNavigation();
             if (focusSecurityOnStart)
             {
@@ -115,12 +116,12 @@ namespace CourseGuard.Frontend.Forms.Teacher
                 UserName = _teacherName,
                 UseStudentTopbar = true,
                 QuickSearchPlaceholder = "Tìm khóa học, bài kiểm tra, học viên, tài liệu...",
-                OpenExamCount = ActivityDisplayHelper.SafeMetricCount(() => _teacherController.GetOpenExamsCount(_teacherId)),
+                OpenExamCount = 0,
                 IsOnline = true,
-                NotificationCount = ActivityDisplayHelper.SafeMetricCount(() => _dbContext.CountUnreadNotifications(_teacherId)),
-                NotificationPreviewItems = BuildNotificationPreviewItems()
+                NotificationCount = 0,
+                NotificationPreviewItems = Array.Empty<string>()
             };
-            _topbar.ThemeToggled += (_, _) => _sidebar.Invalidate(true);
+            _ = RefreshTopbarMetricsAsync();
             _topbar.LogoutRequested += (_, _) => LogoutCurrentUser();
             _topbar.NavigationRequested += Topbar_NavigationRequested;
             _topbar.QuickSearchRequested += Topbar_QuickSearchRequested;
@@ -137,7 +138,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
             };
             var lblWarning = new Label
             {
-                Text = "\u26a0\ufe0f M\u1eadt kh\u1ea9u c\u1ee7a b\u1ea1n l\u00e0 m\u1eadt kh\u1ea9u t\u1ea1m th\u1eddi. B\u1ea1n b\u1eaft bu\u1ed9c ph\u1ea3i \u0111\u1ed5i m\u1eadt kh\u1ea9u t\u1ea1i trang H\u1ed3 s\u01a1 \u0111\u1ec3 m\u1edf kh\u00f3a to\u00e0n b\u1ed9 ch\u1ee9c n\u0103ng h\u1ec7 th\u1ed1ng.",
+                Text = "C\u1ea3nh b\u00e1o: M\u1eadt kh\u1ea9u c\u1ee7a b\u1ea1n l\u00e0 m\u1eadt kh\u1ea9u t\u1ea1m th\u1eddi. B\u1ea1n b\u1eaft bu\u1ed9c ph\u1ea3i \u0111\u1ed5i m\u1eadt kh\u1ea9u t\u1ea1i trang H\u1ed3 s\u01a1 \u0111\u1ec3 m\u1edf kh\u00f3a to\u00e0n b\u1ed9 ch\u1ee9c n\u0103ng h\u1ec7 th\u1ed1ng.",
                 ForeColor = Color.FromArgb(255, 100, 100),
                 Font = AppFonts.Semibold(9.5f),
                 Dock = DockStyle.Fill,
@@ -405,9 +406,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
                 return;
             }
 
-            _topbar.NotificationCount = ActivityDisplayHelper.SafeMetricCount(() => _dbContext.CountUnreadNotifications(_teacherId));
-            _topbar.NotificationPreviewItems = BuildNotificationPreviewItems();
-            _topbar.Invalidate();
+            _ = RefreshTopbarMetricsAsync();
         }
 
         private static string GetTeacherCourseToolPageName(string toolId)
@@ -700,7 +699,13 @@ namespace CourseGuard.Frontend.Forms.Teacher
             _sidebar.SetActiveGlobalItem(pageName);
             ConfigureGlobalPageChrome(pageName);
 
-            LoadUI(factory());
+            _tabCache.ShowCachedPage(pageName, factory, uc =>
+            {
+                if (uc is UC_TeacherProfile profile)
+                {
+                    profile.PasswordChangedSuccessfully += (s, e) => UnlockDashboard();
+                }
+            });
 
             if (focusSecurity)
                 FocusProfileSecuritySection();
@@ -803,18 +808,11 @@ namespace CourseGuard.Frontend.Forms.Teacher
 
         private void LoadUI(UserControl uc)
         {
-            foreach (Control control in _content.Controls)
-                control.Dispose();
-
-            _content.Controls.Clear();
             if (uc is UC_TeacherProfile profile)
             {
                 profile.PasswordChangedSuccessfully += (s, e) => UnlockDashboard();
             }
-            uc.Dock = DockStyle.Fill;
-            uc.BackColor = AppColors.BgBase;
-            _content.Controls.Add(uc);
-            AppColors.ApplyTheme(uc);
+            _tabCache.ShowTransientPage(uc);
         }
 
         private void UnlockDashboard()
@@ -843,6 +841,12 @@ namespace CourseGuard.Frontend.Forms.Teacher
             SupabaseRealtimeChatService.Instance.OnChatChanged -= OnChatRealtimeChanged;
             SupabaseRealtimeChatService.Instance.Stop();
             base.OnFormClosing(e);
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            _tabCache?.Dispose();
+            base.OnFormClosed(e);
         }
 
         private void OnChatRealtimeChanged(object? sender, ChatChangedEventArgs e)
@@ -954,9 +958,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
             _rightPanel.BackColor = AppColors.BgBase;
             _content.BackColor = AppColors.BgBase;
             _topbar.BackColor = AppColors.BgCard;
-            _topbar.OpenExamCount = ActivityDisplayHelper.SafeMetricCount(() => _teacherController.GetOpenExamsCount(_teacherId));
-            _topbar.NotificationCount = ActivityDisplayHelper.SafeMetricCount(() => _dbContext.CountUnreadNotifications(_teacherId));
-            _topbar.NotificationPreviewItems = BuildNotificationPreviewItems();
+            _ = RefreshTopbarMetricsAsync();
 
             if (!string.IsNullOrWhiteSpace(_currentCourseToolId) && _currentCourseContext != null)
             {
@@ -974,7 +976,12 @@ namespace CourseGuard.Frontend.Forms.Teacher
             {
                 _sidebar.SetActiveGlobalItem(_currentPageName);
                 ConfigureGlobalPageChrome(_currentPageName);
-                LoadUI(factory());
+                _tabCache.InvalidatePage(_currentPageName);
+                _tabCache.ShowCachedPage(_currentPageName, factory, uc =>
+                {
+                    if (uc is UC_TeacherProfile profile)
+                        profile.PasswordChangedSuccessfully += (s, e) => UnlockDashboard();
+                });
             }
             else if (_currentPageName == NotificationPage)
             {
@@ -995,6 +1002,36 @@ namespace CourseGuard.Frontend.Forms.Teacher
             Task.Run(() => authService.Logout(_teacherId, _currentUser?.Username ?? _teacherName, ipAddress));
             DialogResult = DialogResult.OK;
             Close();
+        }
+
+        private async Task RefreshTopbarMetricsAsync()
+        {
+            try
+            {
+                var openExamTask = Task.Run(() => ActivityDisplayHelper.SafeMetricCount(() => _teacherController.GetOpenExamsCount(_teacherId)));
+                var unreadTask = Task.Run(() => ActivityDisplayHelper.SafeMetricCount(() => _dbContext.CountUnreadNotifications(_teacherId)));
+                var previewTask = Task.Run(() => BuildNotificationPreviewItems().ToArray());
+
+                await Task.WhenAll(openExamTask, unreadTask, previewTask).ConfigureAwait(false);
+                if (IsDisposed || !IsHandleCreated) return;
+
+                int openExams = await openExamTask;
+                int unread = await unreadTask;
+                string[] previews = await previewTask;
+
+                BeginInvoke(new MethodInvoker(() =>
+                {
+                    if (IsDisposed || _topbar.IsDisposed) return;
+                    _topbar.OpenExamCount = openExams;
+                    _topbar.NotificationCount = unread;
+                    _topbar.NotificationPreviewItems = previews;
+                    _topbar.Invalidate();
+                }));
+            }
+            catch
+            {
+                // Ignore background metric refresh errors when form is closing.
+            }
         }
 
         private IEnumerable<string> BuildNotificationPreviewItems()

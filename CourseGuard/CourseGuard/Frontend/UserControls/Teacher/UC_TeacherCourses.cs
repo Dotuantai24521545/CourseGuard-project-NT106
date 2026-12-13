@@ -154,13 +154,17 @@ namespace CourseGuard.Frontend.UserControls.Teacher
             panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
             panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
             panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
-            panel.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
             StyleDetailLabel(_detailName, AppFonts.Semibold(13f), AppColors.TextPrimary);
             StyleDetailLabel(_detailDates, AppFonts.Body, AppColors.TextSecondary);
             StyleDetailLabel(_detailStatus, AppFonts.Body, AppColors.TextSecondary);
             StyleDetailLabel(_detailStudents, AppFonts.Body, AppColors.TextSecondary);
             StyleDetailLabel(_detailDescription, AppFonts.Body, AppColors.TextSecondary);
+            _detailDescription.Dock = DockStyle.Top;
+            _detailDescription.AutoSize = true;
+            _detailDescription.AutoEllipsis = false;
+            _detailDescription.Padding = new Padding(0, 4, 0, 4);
             StyleDetailLabel(_detailRejectionReason, AppFonts.Body, AppColors.TextSecondary);
 
             panel.Controls.Add(_detailName, 0, 0);
@@ -172,9 +176,16 @@ namespace CourseGuard.Frontend.UserControls.Teacher
             panel.Controls.Add(_detailDescription, 0, 3);
             panel.SetColumnSpan(_detailDescription, 2);
             panel.Dock = DockStyle.Top;
-            panel.Height = 178;
-            var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
+            panel.AutoSize = true;
+            panel.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Tag = "card", BackColor = AppColors.BgCard };
+            scroll.Resize += (_, _) =>
+            {
+                int w = Math.Max(200, scroll.ClientSize.Width - 40);
+                _detailDescription.MaximumSize = new Size(w, 0);
+            };
             scroll.Controls.Add(panel);
+            MouseWheelScrollHelper.Enable(scroll);
             return scroll;
         }
 
@@ -273,16 +284,18 @@ namespace CourseGuard.Frontend.UserControls.Teacher
 
             LearningUxPresentation view = TeacherCourseUxPresenter.Present(course);
             _detailName.Text = course.Name;
-            _detailDates.Text = $"📅 {FormatDate(course.StartDate)} → {FormatDate(course.EndDate)}";
+            _detailDates.Text = $"Thời gian: {FormatDate(course.StartDate)} → {FormatDate(course.EndDate)}";
             _detailStatus.Text = $"● Trạng thái: {view.StatusText} • {view.PrimaryActionText}";
             _detailStatus.ForeColor = StatusColor(course.Status);
-            _detailStudents.Text = $"👥 Học viên: {course.StudentCount}";
+            _detailStudents.Text = $"Học viên: {course.StudentCount}";
             _detailRejectionReason.Text = IsRejected(course.Status) && !string.IsNullOrWhiteSpace(course.RejectionReason)
-                ? $"⚠ {course.RejectionReason}"
+                ? $"Lý do từ chối: {course.RejectionReason}"
                 : string.Empty;
             _detailDescription.Text = string.IsNullOrWhiteSpace(course.Description)
-                ? $"📖 {view.DetailText}"
-                : $"📖 {course.Description}\n{view.DetailText}";
+                ? $"{view.DetailText}"
+                : $"{course.Description}\n{view.DetailText}";
+            if (_detailDescription.Parent?.Parent is ScrollableControl detailScroll)
+                detailScroll.AutoScrollPosition = Point.Empty;
         }
 
         private void ClearDetailPanel()
@@ -355,14 +368,14 @@ namespace CourseGuard.Frontend.UserControls.Teacher
         {
             LearningUxPresentation view = TeacherCourseUxPresenter.Present(course);
             string info = (string.IsNullOrWhiteSpace(prefix) ? string.Empty : prefix + "\n\n") +
-                          $"📚 {course.Name}\n\n" +
-                          $"📅 Bắt đầu: {FormatDate(course.StartDate)}\n" +
-                          $"📅 Kết thúc: {FormatDate(course.EndDate)}\n" +
-                          $"📋 Trạng thái: {view.StatusText}\n" +
-                          $"➡ Tiếp theo: {view.PrimaryActionText}\n" +
-                          $"👥 Học viên: {course.StudentCount}\n" +
-                          (string.IsNullOrWhiteSpace(course.RejectionReason) ? string.Empty : $"⚠ Lý do từ chối: {course.RejectionReason}\n") +
-                          $"\n📖 Mô tả:\n{(string.IsNullOrWhiteSpace(course.Description) ? "(Không có)" : course.Description)}\n\n{view.DetailText}";
+                          $"{course.Name}\n\n" +
+                          $"Bắt đầu: {FormatDate(course.StartDate)}\n" +
+                          $"Kết thúc: {FormatDate(course.EndDate)}\n" +
+                          $"Trạng thái: {view.StatusText}\n" +
+                          $"Tiếp theo: {view.PrimaryActionText}\n" +
+                          $"Học viên: {course.StudentCount}\n" +
+                          (string.IsNullOrWhiteSpace(course.RejectionReason) ? string.Empty : $"Lý do từ chối: {course.RejectionReason}\n") +
+                          $"\nMô tả:\n{(string.IsNullOrWhiteSpace(course.Description) ? "(Không có)" : course.Description)}\n\n{view.DetailText}";
 
             MetaTheme.ShowModernDialog(info, "Chi tiết khóa học", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }

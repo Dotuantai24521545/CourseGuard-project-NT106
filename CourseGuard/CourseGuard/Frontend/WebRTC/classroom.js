@@ -20,8 +20,12 @@
     const CAMERA_MAX_BITRATE = 450_000;
     const OFFER_RETRY_MS = 2500;
     const ICE_CONNECT_TIMEOUT_MS = 12000;
+    const RELAY_FALLBACK_DELAY_MS = 6000;
     const MAX_OFFER_RETRIES = 3;
+    const MAX_ICE_RESTARTS = 3;
     const MAX_REPLAY_CANDIDATES = 32;
+    const RELAY_VIDEO_INTERVAL_MS = 200;
+    const RELAY_AUDIO_TIMESLICE_MS = 400;
     const TEACHER_ROLE = "teacher";
     const STUDENT_ROLE = "student";
     const SCREEN_KEY = "teacher-screen";
@@ -29,6 +33,12 @@
     const mainStage = document.getElementById("mainStage");
     const filmstrip = document.getElementById("filmstrip");
     const resumeAudioButton = document.getElementById("resumeAudio");
+    const btnDockMic = document.getElementById("btnDockMic");
+    const btnDockCam = document.getElementById("btnDockCam");
+    const btnDockHand = document.getElementById("btnDockHand");
+    const btnDockScreen = document.getElementById("btnDockScreen");
+    const btnDockChat = document.getElementById("btnDockChat");
+    const btnDockLeave = document.getElementById("btnDockLeave");
 
     const state = {
         config: null,
@@ -48,6 +58,19 @@
         peers: new Map(),
         remoteAudio: new Map(),
         participants: new Map(),
+        remoteConnections: new Map(),
+        relayPeers: new Set(),
+        relayVideoTimer: null,
+        relayVideoSource: null,
+        relayCanvas: null,
+        relayAudioCtx: null,
+        relayAudioSource: null,
+        relayAudioProcessor: null,
+        relayAudioTrackId: null,
+        relayPlaybackCtx: null,
+        relayPlayCursor: new Map(),
+        lastPeerRoute: "",
+        lastPeerRttMs: null,
         makingOffers: new Set(),
         pendingIceCandidates: new Map(),
         signalChains: new Map(),
@@ -137,8 +160,70 @@
             role: String(config.role).toLowerCase(),
             displayName: config.displayName || config.role,
             stunUrls: parseStunUrls(config.stunUrls),
+            forceRelay: config.forceRelay === true,
+            iceFallbackWarning: config.iceFallbackWarning || null,
             iceServers: parseIceServers(config)
         };
+    }
+
+    function createSvgIcon(pathData, size = 18) {
+        if (typeof document.createElementNS !== "function") return null;
+        const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        if (!svg || typeof svg.tagName !== "string") return null;
+        svg.setAttribute("width", String(size));
+        svg.setAttribute("height", String(size));
+        svg.setAttribute("viewBox", "0 0 24 24");
+        svg.setAttribute("fill", "currentColor");
+        svg.setAttribute("aria-hidden", "true");
+        const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        path.setAttribute("d", pathData);
+        svg.appendChild(path);
+        return svg;
+    }
+
+    const SVG_PATHS = {
+        micOn: "M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z",
+        micOff: "M19 11h-1.7c0 .74-.16 1.43-.43 2.05l1.23 1.23A6.92 6.92 0 0 0 19 11zm-4.02.17c0-.06.02-.11.02-.17V5a3 3 0 0 0-5.94-.64l5.92 5.92zM4.27 3L3 4.27l6.01 6.01V11a3 3 0 0 0 3 3c.22 0 .44-.03.65-.08l1.66 1.66A4.92 4.92 0 0 1 12 16a5 5 0 0 1-5-5H5a7 7 0 0 0 6 6.92V21h2v-3.08a6.94 6.94 0 0 0 2.54-.9l4.19 4.19L21 19.93 4.27 3z",
+        camOn: "M17 10.5V7a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3.5l4 4v-11l-4 4z",
+        camOff: "M21 6.5l-4 4V7a1 1 0 0 0-1-1H9.82L21 17.18V6.5zM3.27 2L2 3.27 4.73 6H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h12c.21 0 .39-.08.54-.18L19.73 21 21 19.73 3.27 2z",
+        hand: "M21 7c0-.83-.67-1.5-1.5-1.5S18 6.17 18 7v4h-1V3.5C17 2.67 16.33 2 15.5 2S14 2.67 14 3.5V11h-1V2.5C13 1.67 12.33 1 11.5 1S10 1.67 10 2.5V11H9V4.5C9 3.67 8.33 3 7.5 3S6 3.67 6 4.5v10.09l-2.4-2.4a1.5 1.5 0 0 0-2.12 2.12l4.94 4.94A4 4 0 0 0 9.24 20.5H17a4 4 0 0 0 4-4V7z",
+        screen: "M21 3H3c-1.11 0-2 .89-2 2v12a2 2 0 0 0 2 2h5v2h8v-2h5c1.1 0 2-.9 2-2V5a2 2 0 0 0-2-2zm0 14H3V5h18v12zm-9-9l-4 4h3v4h2v-4h3l-4-4z",
+        chat: "M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H6l-2 2V4h16v12z",
+        leave: "M12 9c-1.6 0-3.15.25-4.6.72v3.1c0 .39-.23.74-.56.9-.98.49-1.87 1.12-2.66 1.85-.18.18-.43.28-.7.28-.28 0-.53-.11-.71-.29L.29 13.08a.956.956 0 0 1 0-1.36C3.35 8.68 7.45 7 12 7s8.65 1.68 11.71 4.72c.18.18.29.43.29.71 0 .28-.11.53-.29.71l-2.48 2.48c-.18.18-.43.29-.71.29-.27 0-.52-.11-.7-.28-.79-.74-1.69-1.36-2.67-1.85-.33-.16-.56-.5-.56-.9v-3.1C15.15 9.25 13.6 9 12 9z"
+    };
+
+    function setButtonSvg(button, pathData) {
+        if (!button) return;
+        button.textContent = "";
+        const svg = createSvgIcon(pathData, 20);
+        if (svg) button.appendChild(svg);
+    }
+
+    function updateMeetDock() {
+        if (btnDockMic) {
+            setButtonSvg(btnDockMic, state.micEnabled ? SVG_PATHS.micOn : SVG_PATHS.micOff);
+            btnDockMic.classList.toggle("off", !state.micEnabled);
+        }
+        if (btnDockCam) {
+            setButtonSvg(btnDockCam, state.cameraEnabled ? SVG_PATHS.camOn : SVG_PATHS.camOff);
+            btnDockCam.classList.toggle("off", !state.cameraEnabled);
+        }
+        if (btnDockHand) {
+            setButtonSvg(btnDockHand, SVG_PATHS.hand);
+            btnDockHand.classList.toggle("hidden", isTeacher());
+            btnDockHand.classList.toggle("active", state.handRaised);
+        }
+        if (btnDockScreen) {
+            setButtonSvg(btnDockScreen, SVG_PATHS.screen);
+            btnDockScreen.classList.toggle("hidden", !isTeacher());
+            btnDockScreen.classList.toggle("active", state.screenSharing);
+        }
+        if (btnDockChat) {
+            setButtonSvg(btnDockChat, SVG_PATHS.chat);
+        }
+        if (btnDockLeave) {
+            setButtonSvg(btnDockLeave, SVG_PATHS.leave);
+        }
     }
 
     function isTeacher() {
@@ -195,6 +280,10 @@
                 tile.classList.toggle("video-waiting", !tile.classList.contains("screen"));
             });
 
+            const relayImg = document.createElement("img");
+            relayImg.className = "relay-video";
+            relayImg.alt = "";
+
             placeholder = document.createElement("div");
             placeholder.className = "video-placeholder";
 
@@ -208,7 +297,7 @@
 
             const handBadge = document.createElement("div");
             handBadge.className = "hand-badge";
-            handBadge.textContent = "✋ Giơ tay";
+            handBadge.textContent = "Giơ tay";
 
             const pinButton = document.createElement("button");
             pinButton.type = "button";
@@ -217,11 +306,20 @@
                 event?.stopPropagation?.();
                 togglePin(tile.dataset.peerId);
             });
+
+            const tileFooter = document.createElement("div");
+            tileFooter.className = "tile-footer";
+            const micIcon = document.createElement("span");
+            micIcon.className = "tile-mic-icon";
+            const tileName = document.createElement("span");
+            tileName.className = "tile-name";
+            tileFooter.append(micIcon, tileName);
+
             // Bottom-right label with the account's role, so the teacher (and whose screen is
             // shown) is easy to tell apart from the students.
             const roleBadge = document.createElement("div");
             roleBadge.className = "role-badge";
-            tile.append(video, placeholder, handBadge, pinButton, roleBadge);
+            tile.append(video, relayImg, placeholder, handBadge, tileFooter, pinButton, roleBadge);
             state.tileCache.set(key, tile);
         } else {
             video = tile.querySelector("video");
@@ -245,9 +343,20 @@
         }
         const pinButton = tile.querySelector(".pin-button");
         if (pinButton) {
-            pinButton.textContent = options.pinned ? "📌 Bỏ ghim" : "📌 Ghim";
+            pinButton.textContent = options.pinned ? "Bỏ ghim" : "Ghim";
             pinButton.title = options.pinned ? "Bỏ ghim, trở về lưới" : "Ghim để phóng to";
         }
+        const tileName = tile.querySelector(".tile-name");
+        if (tileName) {
+            tileName.textContent = displayName || "CourseGuard";
+        }
+        const micIcon = tile.querySelector(".tile-mic-icon");
+        if (micIcon) {
+            micIcon.textContent = "";
+            const svg = createSvgIcon(options.muted ? SVG_PATHS.micOff : SVG_PATHS.micOn, 14);
+            if (svg) micIcon.appendChild(svg);
+        }
+        tile.classList.toggle("relay-active", state.relayPeers.has(key) && !!tile.querySelector(".relay-video")?.src);
         video.muted = true;
 
         if (video.srcObject !== (stream || null)) {
@@ -396,7 +505,7 @@
         const tiles = [];
         const localName = state.config.displayName || "Bạn";
         tiles.push([localKey, createTile(localKey, localName, state.localStream, {
-            muted: true,
+            muted: !state.micEnabled,
             role: state.config.role,
             handRaised: state.handRaised,
             cameraOff: !state.cameraEnabled,
@@ -418,6 +527,7 @@
         for (const participant of participantsInOrder) {
             const participantKey = makePeerKey(participant.id);
             tiles.push([participantKey, createTile(participantKey, participant.displayName, participant.cameraStream || participant.stream || null, {
+                muted: participant.micEnabled === false,
                 cameraOff: participant.cameraEnabled === false,
                 connectionState: participant.connectionState,
                 role: participant.role,
@@ -435,6 +545,7 @@
             moveTile(pinned && key !== pinned ? filmstrip : mainStage, tile);
         }
         detachUnusedTiles(new Set(tiles.map(([key]) => key)));
+        updateMeetDock();
     }
 
     async function start() {
@@ -473,10 +584,20 @@
             await state.signaling.start();
 
             state.started = true;
+            const hasTurn = (state.config.iceServers || []).some((server) => {
+                const urls = Array.isArray(server.urls) ? server.urls : [server.urls];
+                return urls.some((u) => /^turns?:/i.test(String(u || "")));
+            });
+            if (state.config.iceFallbackWarning) {
+                post("log", { message: state.config.iceFallbackWarning });
+            } else if (!hasTurn) {
+                post("log", { message: "Cảnh báo: Chưa cấu hình TURN server (chỉ dùng STUN). Hệ thống sẽ dùng WebSocket Media Relay khi ICE bị chặn." });
+            }
             announcePresence();
             postState("started");
             post("started", { userId: state.config.userId, role: state.config.role });
             renderLayout();
+            updateMeetDock();
         } catch (error) {
             reportError(error, "Không thể khởi tạo WebRTC.");
             await cleanup(false, false);
@@ -603,11 +724,17 @@
         if (existing) return existing;
 
         const peer = new RTCPeerConnection({
+            iceTransportPolicy: state.config.forceRelay ? "relay" : "all",
             iceServers: state.config.iceServers
         });
 
         state.peers.set(key, peer);
         peer.replayCandidates = [];
+        peer.relayFallbackTimer = window.setTimeout(() => {
+            if (state.peers.get(key) === peer && peer.connectionState !== "connected") {
+                activateMediaRelayForPeer(key);
+            }
+        }, RELAY_FALLBACK_DELAY_MS);
 
         const tracks = state.localStream?.getTracks() || [];
         for (const track of tracks) {
@@ -685,9 +812,22 @@
             post("peer-state", { userId: key, state: status });
             if (status === "connected") {
                 window.clearTimeout(peer.connectTimer);
-                peer._courseGuardRestartedIce = false;
+                window.clearTimeout(peer.relayFallbackTimer);
+                peer._courseGuardIceRestartCount = 0;
+                deactivateMediaRelayForPeer(key);
                 void limitCameraBitrate(peer, key);
+                void reportPeerStats(key, peer, status);
+                window.setTimeout(() => {
+                    if (state.peers.get(key) === peer && peer.connectionState === "connected") {
+                        void reportPeerStats(key, peer, "connected-followup");
+                    }
+                }, 5000);
             } else if (status === "failed" || status === "disconnected") {
+                if (status === "failed") {
+                    window.clearTimeout(peer.relayFallbackTimer);
+                    activateMediaRelayForPeer(key);
+                    void reportPeerStats(key, peer, status);
+                }
                 watchPeerConnection(key, peer, OFFER_RETRY_MS);
             }
             renderLayout();
@@ -696,16 +836,260 @@
         return peer;
     }
 
+    async function reportPeerStats(key, peer, status) {
+        if (typeof peer.getStats !== "function") return;
+        try {
+            const stats = await peer.getStats();
+            const rows = [...stats.values()];
+            const transport = rows.find((row) => row.type === "transport" && row.selectedCandidatePairId);
+            const pair = transport && stats.get(transport.selectedCandidatePairId);
+            const local = pair && stats.get(pair.localCandidateId);
+            const remote = pair && stats.get(pair.remoteCandidateId);
+            const inbound = rows.filter((row) => row.type === "inbound-rtp");
+            const audioBytes = inbound.filter((row) => row.kind === "audio").reduce((sum, row) => sum + (row.bytesReceived || 0), 0);
+            const video = inbound.filter((row) => row.kind === "video");
+            const videoBytes = video.reduce((sum, row) => sum + (row.bytesReceived || 0), 0);
+            const decodedFrames = video.reduce((sum, row) => sum + (row.framesDecoded || 0), 0);
+            const rttMs = typeof pair?.currentRoundTripTime === "number" ? Math.round(pair.currentRoundTripTime * 1000) : -1;
+            const localType = local?.candidateType || "none";
+            if (status === "connected" || status === "connected-followup") {
+                state.lastPeerRoute = localType === "relay" || remote?.candidateType === "relay" ? "TURN Relay" : "WebRTC P2P";
+                if (rttMs >= 0) state.lastPeerRttMs = rttMs;
+                updateMeetDock();
+            }
+            post("log", {
+                message: `WebRTC peer=${key} state=${status} route=${localType}/${remote?.candidateType || "none"} rttMs=${rttMs} audioBytes=${audioBytes} videoBytes=${videoBytes} decodedFrames=${decodedFrames}`
+            });
+        } catch {
+            // The browser can reject getStats while a connection is closing.
+        }
+    }
+
     function watchPeerConnection(key, peer, timeout) {
-        if (!shouldInitiateOffer(key) || peer._courseGuardRestartedIce || peer.connectionState === "connected") return;
+        if (peer.connectionState === "connected") return;
+        if (!shouldInitiateOffer(key)) {
+            if (peer.connectionState === "failed") {
+                activateMediaRelayForPeer(key);
+            }
+            return;
+        }
+        const attempts = peer._courseGuardIceRestartCount || 0;
+        if (attempts >= MAX_ICE_RESTARTS) {
+            if (peer.connectionState === "failed") {
+                activateMediaRelayForPeer(key);
+            }
+            return;
+        }
         window.clearTimeout(peer.connectTimer);
         peer.connectTimer = window.setTimeout(() => {
-            if (state.peers.get(key) !== peer || peer.connectionState === "connected"
-                || peer.signalingState !== "stable" || peer._courseGuardRestartedIce) return;
-            peer._courseGuardRestartedIce = true;
+            if (state.peers.get(key) !== peer || peer.connectionState === "connected") return;
+            const currentAttempts = peer._courseGuardIceRestartCount || 0;
+            if (currentAttempts >= MAX_ICE_RESTARTS) {
+                if (peer.connectionState === "failed") activateMediaRelayForPeer(key);
+                return;
+            }
+            if (peer.signalingState !== "stable") {
+                watchPeerConnection(key, peer, OFFER_RETRY_MS);
+                return;
+            }
+            peer._courseGuardIceRestartCount = currentAttempts + 1;
             peer.restartIce();
             void makeOffer(key).catch(error => post("log", { message: `ICE restart failed for ${key}: ${error.message}` }));
         }, timeout);
+    }
+
+    function activateMediaRelayForPeer(peerId) {
+        const key = makePeerKey(peerId);
+        if (!state.started || state.relayPeers.has(key)) return;
+        state.relayPeers.add(key);
+        void state.signaling?.send("media-relay-start", {}, key);
+        post("log", { message: `Kích hoạt WebSocket Media Relay Fallback cho peer ${key}` });
+        ensureRelayCaptureLoop();
+        renderLayout();
+    }
+
+    function deactivateMediaRelayForPeer(peerId, notify = true) {
+        const key = makePeerKey(peerId);
+        const existed = state.relayPeers.delete(key);
+        const tile = state.tileCache.get(key);
+        if (tile) {
+            tile.classList.remove("relay-active");
+            const img = tile.querySelector(".relay-video");
+            if (img) {
+                if (typeof img.removeAttribute === "function") img.removeAttribute("src");
+                else img.src = "";
+            }
+        }
+        if (existed && notify) {
+            void state.signaling?.send("media-relay-stop", {}, key);
+        }
+        if (state.relayPeers.size === 0) {
+            stopRelayCaptureLoop();
+        }
+        updateMeetDock();
+    }
+
+    function ensureRelayCaptureLoop() {
+        if (!state.relayVideoTimer && typeof window?.setInterval === "function") {
+            state.relayVideoTimer = window.setInterval(() => {
+                if (!state.started || state.relayPeers.size === 0 || !state.cameraEnabled || !state.localCameraTrack) {
+                    return;
+                }
+                const dataUrl = captureLocalFrameDataUrl();
+                if (!dataUrl) return;
+                for (const peerKey of state.relayPeers) {
+                    void state.signaling?.send("media-relay-video", { f: dataUrl }, peerKey);
+                }
+            }, RELAY_VIDEO_INTERVAL_MS);
+        }
+
+        ensureRelayAudioCapture();
+    }
+
+    function stopRelayAudioCapture() {
+        if (state.relayAudioProcessor) {
+            try { state.relayAudioProcessor.disconnect(); } catch { }
+            state.relayAudioProcessor.onaudioprocess = null;
+            state.relayAudioProcessor = null;
+        }
+        if (state.relayAudioSource) {
+            try { state.relayAudioSource.disconnect(); } catch { }
+            state.relayAudioSource = null;
+        }
+        if (state.relayAudioCtx) {
+            try { void state.relayAudioCtx.close?.(); } catch { }
+            state.relayAudioCtx = null;
+        }
+        state.relayAudioTrackId = null;
+    }
+
+    function ensureRelayAudioCapture() {
+        if (!state.started || state.relayPeers.size === 0 || !state.localAudioTrack) {
+            return;
+        }
+        const trackId = state.localAudioTrack.id || "audio-0";
+        if (state.relayAudioProcessor && state.relayAudioTrackId === trackId) {
+            return;
+        }
+        stopRelayAudioCapture();
+
+        const AudioCtx = window?.AudioContext || window?.webkitAudioContext;
+        if (typeof AudioCtx !== "function") return;
+        try {
+            const ctx = new AudioCtx({ sampleRate: 16000 });
+            const source = ctx.createMediaStreamSource(new MediaStream([state.localAudioTrack]));
+            const processor = ctx.createScriptProcessor(4096, 1, 1);
+            processor.onaudioprocess = (event) => {
+                if (!state.started || state.relayPeers.size === 0 || !state.micEnabled) return;
+                const input = event.inputBuffer.getChannelData(0);
+                const bytes = new Uint8Array(input.length * 2);
+                const view = new DataView(bytes.buffer);
+                for (let i = 0; i < input.length; i++) {
+                    const s = Math.max(-1, Math.min(1, input[i]));
+                    view.setInt16(i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+                }
+                let binary = "";
+                for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+                const base64 = btoa(binary);
+                const sr = ctx.sampleRate || 16000;
+                for (const peerKey of state.relayPeers) {
+                    void state.signaling?.send("media-relay-audio", { a: base64, sr }, peerKey);
+                }
+            };
+            source.connect(processor);
+            processor.connect(ctx.destination);
+            state.relayAudioCtx = ctx;
+            state.relayAudioSource = source;
+            state.relayAudioProcessor = processor;
+            state.relayAudioTrackId = trackId;
+        } catch {
+            stopRelayAudioCapture();
+        }
+    }
+
+    function stopRelayCaptureLoop() {
+        if (state.relayVideoTimer !== null) {
+            window.clearInterval(state.relayVideoTimer);
+            state.relayVideoTimer = null;
+        }
+        if (state.relayVideoSource) {
+            state.relayVideoSource.srcObject = null;
+            state.relayVideoSource = null;
+        }
+        state.relayCanvas = null;
+        stopRelayAudioCapture();
+    }
+
+    function captureLocalFrameDataUrl() {
+        if (!state.localStream || typeof document?.createElement !== "function") return null;
+        try {
+            const localKey = makePeerKey(state.config?.userId || "local");
+            const localTileVideo = state.tileCache.get(localKey)?.querySelector?.("video");
+            let video = null;
+            if (localTileVideo
+                && (localTileVideo.readyState === undefined || localTileVideo.readyState >= 2)
+                && (localTileVideo.videoWidth === undefined || localTileVideo.videoWidth > 0)) {
+                video = localTileVideo;
+            } else {
+                if (!state.relayVideoSource) {
+                    const v = document.createElement("video");
+                    v.muted = true;
+                    v.playsInline = true;
+                    v.autoplay = true;
+                    state.relayVideoSource = v;
+                }
+                if (state.relayVideoSource.srcObject !== state.localStream) {
+                    state.relayVideoSource.srcObject = state.localStream;
+                    void state.relayVideoSource.play?.()?.catch?.(() => { });
+                }
+                video = state.relayVideoSource;
+            }
+            if (!video || (video.readyState !== undefined && video.readyState < 2)) return null;
+            if (!state.relayCanvas) {
+                const c = document.createElement("canvas");
+                c.width = 320;
+                c.height = 180;
+                state.relayCanvas = c;
+            }
+            const ctx = state.relayCanvas.getContext?.("2d");
+            if (!ctx) return null;
+            ctx.drawImage(video, 0, 0, state.relayCanvas.width, state.relayCanvas.height);
+            return state.relayCanvas.toDataURL("image/jpeg", 0.45);
+        } catch {
+            return null;
+        }
+    }
+
+    function playRelayedAudioChunk(senderId, payload) {
+        if (!payload?.a) return;
+        const AudioCtx = window?.AudioContext || window?.webkitAudioContext;
+        if (typeof AudioCtx !== "function") return;
+        try {
+            if (!state.relayPlaybackCtx) {
+                state.relayPlaybackCtx = new AudioCtx();
+            }
+            const ctx = state.relayPlaybackCtx;
+            if (ctx.state === "suspended") void ctx.resume?.();
+            const binary = atob(payload.a);
+            const bytes = new Uint8Array(binary.length);
+            for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+            const sampleCount = Math.floor(bytes.length / 2);
+            if (sampleCount === 0) return;
+            const sr = Number.isFinite(payload.sr) && payload.sr >= 8000 ? payload.sr : 16000;
+            const buffer = ctx.createBuffer(1, sampleCount, sr);
+            const channel = buffer.getChannelData(0);
+            const view = new DataView(bytes.buffer);
+            for (let i = 0; i < sampleCount; i++) {
+                channel[i] = view.getInt16(i * 2, true) / 32768;
+            }
+            const source = ctx.createBufferSource();
+            source.buffer = buffer;
+            source.connect(ctx.destination);
+            const prevCursor = state.relayPlayCursor.get(senderId) || 0;
+            const startAt = Math.max(ctx.currentTime + 0.02, prevCursor);
+            source.start(startAt);
+            state.relayPlayCursor.set(senderId, startAt + buffer.duration);
+        } catch { }
     }
 
     async function replayDescription(key, peer, type, description) {
@@ -916,6 +1300,50 @@
             const senderId = String(row.sender_id);
             if (!state.config || senderId === state.config.userId) return;
 
+            const epoch = row.connection_epoch;
+            if (Number.isSafeInteger(epoch) && epoch > 0) {
+                const previous = state.remoteConnections.get(senderId);
+                if (previous && (epoch < previous.epoch || (epoch === previous.epoch && previous.left))) return;
+                if (previous && epoch > previous.epoch && type !== "participant-leave") {
+                    closePeer(senderId, false);
+                    const participant = state.participants.get(senderId);
+                    if (participant) participant.hasAnnouncedPresence = false;
+                }
+                state.remoteConnections.set(senderId, { epoch, left: type === "participant-leave" });
+            }
+
+            if (type === "media-relay-start") {
+                state.relayPeers.add(senderId);
+                ensureRelayCaptureLoop();
+                renderLayout();
+                return;
+            }
+
+            if (type === "media-relay-stop") {
+                deactivateMediaRelayForPeer(senderId, false);
+                renderLayout();
+                return;
+            }
+
+            if (type === "media-relay-video") {
+                state.relayPeers.add(senderId);
+                const tile = state.tileCache.get(makePeerKey(senderId));
+                const frame = row.payload?.f;
+                if (tile && typeof frame === "string" && frame.startsWith("data:image/")) {
+                    const img = tile.querySelector(".relay-video");
+                    if (img) img.src = frame;
+                    tile.classList.add("relay-active");
+                    tile.classList.remove("video-waiting", "video-interrupted");
+                }
+                updateMeetDock();
+                return;
+            }
+
+            if (type === "media-relay-audio") {
+                playRelayedAudioChunk(senderId, row.payload);
+                return;
+            }
+
             if (type === "participant-join") {
                 await handleParticipantJoin(row);
                 return;
@@ -943,6 +1371,8 @@
             }
 
             if (type === "screen-share-state") {
+                const senderRole = String(row.sender_role || row.payload?.r || "").toLowerCase();
+                if (senderRole && senderRole !== TEACHER_ROLE) return;
                 state.screenSharing = !!row.payload?.sharing;
                 state.currentScreenShareOwnerId = state.screenSharing ? senderId : null;
                 state.screenShareStreamId = state.screenSharing ? (row.payload?.streamId || null) : null;
@@ -1147,6 +1577,10 @@
                 post("log", { message: "Không kết nối được mic với một hoặc nhiều người trong lớp." });
         }
         if (state.localStream !== stream || state.micRequest !== request) return;
+        if (state.micEnabled && state.relayPeers.size > 0) {
+            ensureRelayAudioCapture();
+        }
+        updateMeetDock();
         post("mic-state", { enabled: state.micEnabled, unavailable: !!enabled && !track, fromTeacher });
         await state.signaling?.send("media-state", { m: state.micEnabled ? 1 : 0, c: state.cameraEnabled ? 1 : 0 });
     }
@@ -1180,6 +1614,7 @@
         if (track) {
             for (const [key, peer] of state.peers)
                 if (peer.connectionState === "connected") void limitCameraBitrate(peer, key);
+            if (state.relayPeers.size > 0) ensureRelayCaptureLoop();
         }
         post("camera-state", { enabled: state.cameraEnabled });
         renderLayout();
@@ -1300,6 +1735,7 @@
         if (peer) {
             window.clearTimeout(peer.offerTimer);
             window.clearTimeout(peer.connectTimer);
+            window.clearTimeout(peer.relayFallbackTimer);
             peer.onicecandidate = null;
             peer.ontrack = null;
             peer.onnegotiationneeded = null;
@@ -1308,6 +1744,7 @@
             state.peers.delete(key);
         }
         state.pendingIceCandidates.delete(key);
+        deactivateMediaRelayForPeer(key, false);
         removeRemoteAudio(key);
         if (removeParticipant) {
             state.participants.delete(key);
@@ -1315,6 +1752,7 @@
             const participant = state.participants.get(key);
             if (participant) {
                 participant.stream = null;
+                participant.connectionState = null;
                 participant.cameraStream = null;
                 participant.screenStream = null;
             }
@@ -1351,7 +1789,18 @@
         state.localAudioTrack = null;
         state.screenTrack = null;
         state.screenStream = null;
+        stopRelayCaptureLoop();
+        state.relayPeers.clear();
+        state.relayPlayCursor.clear();
+        if (state.relayPlaybackCtx) {
+            try { void state.relayPlaybackCtx.close?.(); } catch { }
+            state.relayPlaybackCtx = null;
+        }
         state.participants.clear();
+        state.remoteConnections.clear();
+        state.signalChains.clear();
+        state.pendingIceCandidates.clear();
+        state.makingOffers.clear();
         state.peers.clear();
         state.announcedPeerIds.clear();
         for (const timer of state.presenceTimers) {
@@ -1400,11 +1849,17 @@
     }
 
     window.addEventListener("beforeunload", () => void cleanup(true, false));
-    resumeAudioButton.addEventListener("click", () => {
+    resumeAudioButton?.addEventListener("click", () => {
         for (const [key, output] of state.remoteAudio) {
             if (output.blocked) void playRemoteAudio(key, output);
         }
     });
+    btnDockMic?.addEventListener("click", () => void setMicEnabled(!state.micEnabled));
+    btnDockCam?.addEventListener("click", () => void setCameraEnabled(!state.cameraEnabled));
+    btnDockHand?.addEventListener("click", () => void setHandRaised(!state.handRaised));
+    btnDockScreen?.addEventListener("click", () => void toggleScreenShare());
+    btnDockChat?.addEventListener("click", () => post("meet-action", { action: "toggle-chat" }));
+    btnDockLeave?.addEventListener("click", () => post("meet-action", { action: "leave" }));
 
     window.CourseGuardWebRtcClassroom = {
         start,

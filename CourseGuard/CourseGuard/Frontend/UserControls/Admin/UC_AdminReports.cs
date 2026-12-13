@@ -12,20 +12,32 @@ using System.Drawing;
 using System.Text;
 using System.Windows.Forms;
 using CourseGuard.Backend.Data;
+using CourseGuard.Backend.Services;
+using System.Globalization;
 using System.IO;
 using System.Drawing.Printing;
 using CourseGuard.Frontend.Forms.Admin;
 using static CourseGuard.Frontend.Forms.Admin.CourseManageModal;
 using CourseGuard.Frontend.Theme;
 using CourseGuard.Frontend.UserControls.Teacher;
+using Npgsql;
 
 namespace CourseGuard.Frontend.UserControls.Admin
 {
     public partial class UC_AdminReports : UserControl
     {
+        private const string ExamScoresReportType = "Bảng điểm bài thi";
+        private static readonly HashSet<string> EditableExamStatuses = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "SUBMITTED",
+            "COMPLETED",
+            "GRADED"
+        };
+
         private bool _hasLoaded;
         private readonly DarkDatePicker _reportStartDate = new();
         private readonly DarkDatePicker _reportEndDate = new();
+        private readonly Button _btnUpdateExamScore = TeacherTabChrome.PrimaryButton("Cập nhật điểm thi");
 
         public UC_AdminReports()
         {
@@ -47,6 +59,15 @@ namespace CourseGuard.Frontend.UserControls.Admin
             btnExportCSV.Click += BtnExportCSV_Click;
             btnExportExcel.Click += BtnExportExcel_Click;
             btnExportPDF.Click += BtnExportPDF_Click;
+            _btnUpdateExamScore.Click += async (_, _) => await UpdateSelectedExamScoreAsync();
+            cboReportType.SelectedIndexChanged += (_, _) => UpdateExamScoreButtonVisibility();
+            dataGridView1.CellDoubleClick += async (_, e) =>
+            {
+                if (e.RowIndex >= 0 && IsExamScoresReportSelected())
+                {
+                    await UpdateSelectedExamScoreAsync();
+                }
+            };
             this.VisibleChanged += UC_AdminReports_VisibleChanged;
 
             // Initial Load
@@ -55,8 +76,10 @@ namespace CourseGuard.Frontend.UserControls.Admin
             cboReportType.Items.Add("Danh sách giảng viên");
             cboReportType.Items.Add("Danh sách vi phạm");
             cboReportType.Items.Add("Danh sách đăng nhập");
+            cboReportType.Items.Add(ExamScoresReportType);
 
-            cboReportType.SelectedIndex = 0; 
+            cboReportType.SelectedIndex = 0;
+            UpdateExamScoreButtonVisibility(); 
         }
 
         private void ApplyThemeStyle()
@@ -146,10 +169,10 @@ namespace CourseGuard.Frontend.UserControls.Admin
                 Margin = Padding.Empty,
                 Padding = Padding.Empty
             };
-            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 212f));
-            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 174f));
-            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 174f));
-            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 148f));
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 192f));
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 146f));
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 146f));
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 134f));
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
             grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 24f));
             grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 48f));
@@ -162,11 +185,18 @@ namespace CourseGuard.Frontend.UserControls.Admin
             PrepareFilterInput(_reportEndDate);
 
             btnFilter.Text = "Xem Báo Cáo";
-            btnFilter.Width = 132;
+            btnFilter.Width = 122;
             btnFilter.Height = 40;
-            btnFilter.MinimumSize = new Size(132, 40);
-            btnFilter.Margin = new Padding(0, 8, 0, 0);
+            btnFilter.MinimumSize = new Size(122, 40);
+            btnFilter.Margin = new Padding(0, 8, 8, 0);
             btnFilter.Anchor = AnchorStyles.Left | AnchorStyles.Top;
+
+            _btnUpdateExamScore.Width = 166;
+            _btnUpdateExamScore.Height = 40;
+            _btnUpdateExamScore.MinimumSize = new Size(156, 40);
+            _btnUpdateExamScore.Margin = new Padding(0, 8, 0, 0);
+            _btnUpdateExamScore.Anchor = AnchorStyles.Left | AnchorStyles.Top;
+            _btnUpdateExamScore.Visible = false;
 
             grid.Controls.Add(lblReportType, 0, 0);
             grid.Controls.Add(lblStartDate, 1, 0);
@@ -175,6 +205,7 @@ namespace CourseGuard.Frontend.UserControls.Admin
             grid.Controls.Add(_reportStartDate, 1, 1);
             grid.Controls.Add(_reportEndDate, 2, 1);
             grid.Controls.Add(btnFilter, 3, 1);
+            grid.Controls.Add(_btnUpdateExamScore, 4, 1);
 
             grpFilter.Controls.Add(grid);
             return grpFilter;
@@ -334,8 +365,10 @@ namespace CourseGuard.Frontend.UserControls.Admin
             this.ShowSkeleton(SkeletonType.TableWithToolbar);
             try
             {
-                DataTable dt = await CourseGuard.Backend.Services.ServerApiClient.GetReportAsync(reportType ?? "",start,end);
+                DataTable dt = await ServerApiClient.GetReportAsync(reportType ?? "", start, end);
                 dataGridView1.DataSource = dt;
+                FormatExamScoreColumnsIfNeeded(reportType);
+                UpdateExamScoreButtonVisibility();
             }
             catch (Exception ex)
             {
@@ -345,6 +378,138 @@ namespace CourseGuard.Frontend.UserControls.Admin
             {
                 this.HideSkeleton();
             }
+        }
+
+        private bool IsExamScoresReportSelected() =>
+            string.Equals(cboReportType.SelectedItem?.ToString(), ExamScoresReportType, StringComparison.Ordinal);
+
+        private void UpdateExamScoreButtonVisibility()
+        {
+            _btnUpdateExamScore.Visible = IsExamScoresReportSelected();
+        }
+
+        private void FormatExamScoreColumnsIfNeeded(string? reportType)
+        {
+            if (!string.Equals(reportType, ExamScoresReportType, StringComparison.Ordinal))
+                return;
+
+            SetColumnHeader("attempt_id", "Mã lượt");
+            SetColumnHeader("course_name", "Khóa học");
+            SetColumnHeader("exam_title", "Kỳ thi");
+            SetColumnHeader("student_name", "Sinh viên");
+            SetColumnHeader("score", "Điểm");
+            SetColumnHeader("status", "Trạng thái");
+            SetColumnHeader("submit_time", "Nộp lúc");
+        }
+
+        private void SetColumnHeader(string name, string header)
+        {
+            foreach (DataGridViewColumn col in dataGridView1.Columns)
+            {
+                if (string.Equals(col.Name, name, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(col.DataPropertyName, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    col.HeaderText = header;
+                    break;
+                }
+            }
+        }
+
+        private async Task UpdateSelectedExamScoreAsync()
+        {
+            if (!IsExamScoresReportSelected())
+                return;
+
+            var row = dataGridView1.CurrentRow;
+            if (row == null || row.IsNewRow)
+            {
+                MetaTheme.ShowModernDialog("Vui lòng chọn một bài thi trong danh sách để cập nhật điểm.", "Chưa chọn dữ liệu");
+                return;
+            }
+
+            if (!int.TryParse(GetRowCellText(row, "attempt_id"), out int attemptId) || attemptId <= 0)
+            {
+                MetaTheme.ShowModernDialog("Không xác định được mã lượt thi cần cập nhật.", "Thông báo");
+                return;
+            }
+
+            string status = GetRowCellText(row, "status").Trim();
+            if (!EditableExamStatuses.Contains(status))
+            {
+                MetaTheme.ShowModernDialog(
+                    "Chỉ có thể cập nhật điểm cho bài đã nộp hoặc đã chấm (SUBMITTED, COMPLETED, GRADED).",
+                    "Không thể cập nhật điểm",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+                return;
+            }
+
+            string studentName = GetRowCellText(row, "student_name");
+            string courseName = GetRowCellText(row, "course_name");
+            string examTitle = GetRowCellText(row, "exam_title");
+            double? currentScore = double.TryParse(GetRowCellText(row, "score"), NumberStyles.Any, CultureInfo.InvariantCulture, out double parsedScore)
+                ? parsedScore
+                : null;
+
+            using var dialog = new UC_TeacherResults.TeacherScoreEditDialog(studentName, courseName, examTitle, status, currentScore);
+            if (dialog.ShowDialog(FindForm()) != DialogResult.OK)
+                return;
+
+            bool updated;
+            try
+            {
+                if (ServerApiClient.Enabled)
+                {
+                    updated = await ServerApiClient.PostAsync<bool>("api/admin/exam-scores/update", new
+                    {
+                        AttemptId = attemptId,
+                        Score = (double?)dialog.Score
+                    });
+                }
+                else
+                {
+                    updated = await Task.Run(() =>
+                    {
+                        using var conn = new CourseGuardDbContext("").CreateConnection();
+                        conn.Open();
+                        using var cmd = new NpgsqlCommand(@"
+                            UPDATE exam_attempts
+                            SET score = @score
+                            WHERE id = @id
+                              AND UPPER(COALESCE(status, '')) IN ('SUBMITTED', 'COMPLETED', 'GRADED')", conn);
+                        cmd.Parameters.AddWithValue("id", attemptId);
+                        cmd.Parameters.AddWithValue("score", dialog.Score);
+                        return cmd.ExecuteNonQuery() > 0;
+                    });
+                }
+            }
+            catch (Exception ex)
+            {
+                MetaTheme.ShowModernDialog("Lỗi khi cập nhật điểm thi: " + ex.Message, "Lỗi", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+
+            if (!updated)
+            {
+                MetaTheme.ShowModernDialog("Không thể cập nhật điểm bài thi.", "Thất bại", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+
+            LoadData();
+            MetaTheme.ShowModernDialog("Đã cập nhật điểm bài thi thành công.", "Thành công");
+        }
+
+        private static string GetRowCellText(DataGridViewRow row, string columnName)
+        {
+            foreach (DataGridViewCell cell in row.Cells)
+            {
+                if (string.Equals(cell.OwningColumn?.Name, columnName, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(cell.OwningColumn?.DataPropertyName, columnName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return cell.Value?.ToString() ?? string.Empty;
+                }
+            }
+            return string.Empty;
         }
 
         // Export to CSV

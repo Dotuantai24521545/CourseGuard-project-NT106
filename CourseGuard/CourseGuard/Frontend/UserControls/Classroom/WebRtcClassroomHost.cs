@@ -342,8 +342,11 @@ namespace CourseGuard.Frontend.UserControls.Classroom
         /// checking session access and issuing time-limited TURN credentials when configured.
         /// Falls back to the local env when unavailable.
         /// </summary>
+        private string? _iceFallbackWarning;
+
         private async Task<object[]?> LoadServerIceServersAsync()
         {
+            _iceFallbackWarning = null;
             if (!CourseGuard.Backend.Services.ServerApiClient.Enabled || _options.SessionId <= 0)
                 return null;
 
@@ -354,11 +357,15 @@ namespace CourseGuard.Frontend.UserControls.Classroom
                     $"api/classroom/{_options.SessionId}/ice-servers",
                     timeout.Token);
                 if (servers.ValueKind != JsonValueKind.Array || servers.GetArrayLength() == 0)
+                {
+                    _iceFallbackWarning = "Cảnh báo: Server không trả về cấu hình ICE/TURN, đang dùng STUN mặc định.";
                     return null;
+                }
                 return servers.EnumerateArray().Select(server => (object)server.Clone()).ToArray();
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
+                _iceFallbackWarning = $"Cảnh báo: Không lấy được cấu hình ICE/TURN từ server ({ex.Message}), đang dùng STUN mặc định.";
                 System.Diagnostics.Debug.WriteLine($"Classroom ICE config fallback: {ex.Message}");
                 return null;
             }
@@ -376,6 +383,8 @@ namespace CourseGuard.Frontend.UserControls.Classroom
                 relayWsUrl = apiMode?CourseGuard.Backend.Services.ServerApiClient.ClassroomRelayUrl:AppEnvironment.GetOptional("RELAY_WS_URL") ?? string.Empty,
                 stunUrls = AppEnvironment.GetOptional("WEBRTC_STUN_URLS") ?? "stun:stun.l.google.com:19302",
                 iceServers = serverIceServers ?? BuildIceServers(),
+                forceRelay = Environment.GetEnvironmentVariable("COURSEGUARD_WEBRTC_TEST_RELAY") == "1",
+                iceFallbackWarning = _iceFallbackWarning,
                 sessionId = _options.SessionId,
                 roomId = _options.RoomId,
                 userId = _options.UserId,

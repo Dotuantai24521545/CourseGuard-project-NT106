@@ -210,7 +210,7 @@ namespace CourseGuard.Frontend.UserControls.Admin
                 }
                 else if (d.Status == "BLOCKED")
                 {
-                    displayStatus = "🚫 Blocked";
+                    displayStatus = "Đã khóa";
                 }
 
                 _dgvDevices.Rows.Add(

@@ -27,6 +27,7 @@ namespace CourseGuard.Frontend.UserControls.Student
         private const int DetailDescriptionMinHeight = 18;
         private readonly CourseController _controller;
         private readonly int _studentId;
+        private readonly Dictionary<int, int> _enrolledCounts = new();
         private List<CourseModel> _allCourses = new();
         private bool _isLoadingCourses;
         private int? _activeCourseId;
@@ -135,9 +136,10 @@ namespace CourseGuard.Frontend.UserControls.Student
 
             StudentTabChrome.EnableNaturalFocusClear(this, dgvCourses);
 
-            pnlCourseDetail.MinimumSize = new Size(
-                0,
-                lblDetailDesc.Top + DetailDescriptionMinHeight + DetailActionGap + DetailActionHeight + DetailActionBottomPadding);
+            pnlCourseDetail.Dock = DockStyle.Fill;
+            pnlCourseDetail.AutoScroll = true;
+            pnlCourseDetail.BorderStyle = BorderStyle.None;
+            MouseWheelScrollHelper.Enable(pnlCourseDetail);
 
             _detailAction.AutoSize = false;
             _detailAction.Height = DetailActionHeight;
@@ -154,13 +156,24 @@ namespace CourseGuard.Frontend.UserControls.Student
         private void PositionDetailActionLabel()
         {
             int left = lblDetailDesc.Left;
-            int top = Math.Max(
-                lblDetailDesc.Top + DetailDescriptionMinHeight + DetailActionGap,
-                pnlCourseDetail.ClientSize.Height - DetailActionBottomPadding - DetailActionHeight);
-            int width = Math.Max(120, pnlCourseDetail.ClientSize.Width - left - 16);
-            lblDetailDesc.Height = Math.Max(DetailDescriptionMinHeight, top - lblDetailDesc.Top - DetailActionGap);
-            _detailAction.Location = new Point(left, top);
+            int scrollOffset = Math.Max(0, -pnlCourseDetail.AutoScrollPosition.Y);
+            int width = Math.Max(120, pnlCourseDetail.ClientSize.Width - left - 18);
+            string descText = string.IsNullOrEmpty(lblDetailDesc.Text) ? " " : lblDetailDesc.Text;
+            Size measured = TextRenderer.MeasureText(
+                descText,
+                lblDetailDesc.Font,
+                new Size(width, int.MaxValue),
+                TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
+            int descHeight = Math.Max(DetailDescriptionMinHeight, measured.Height + 4);
+            int availableTop = pnlCourseDetail.ClientSize.Height - DetailActionBottomPadding - DetailActionHeight;
+            int naturalTop = (lblDetailDesc.Top + scrollOffset) + descHeight + DetailActionGap;
+            int top = Math.Max(naturalTop, availableTop);
+            lblDetailDesc.AutoSize = false;
+            lblDetailDesc.Width = width;
+            lblDetailDesc.Height = descHeight;
+            _detailAction.Location = new Point(left, top - scrollOffset);
             _detailAction.Size = new Size(width, DetailActionHeight);
+            pnlCourseDetail.AutoScrollMinSize = new Size(0, top + DetailActionHeight + DetailActionBottomPadding);
         }
 
         // ── Load khóa học khả dụng ───────────────────────────────────────
@@ -178,7 +191,21 @@ namespace CourseGuard.Frontend.UserControls.Student
                     return;
                 }
 
-                _allCourses = await Task.Run(() => _controller.GetAvailableCourses(studentId));
+                var (courses, counts) = await Task.Run(() =>
+                {
+                    var list = _controller.GetAvailableCourses(studentId);
+                    var map = new Dictionary<int, int>(list.Count);
+                    foreach (var item in list)
+                    {
+                        try { map[item.Id] = _controller.GetEnrolledCount(item.Id); }
+                        catch { map[item.Id] = 0; }
+                    }
+                    return (list, map);
+                });
+                _allCourses = courses;
+                _enrolledCounts.Clear();
+                foreach (var kv in counts)
+                    _enrolledCounts[kv.Key] = kv.Value;
                 if (string.IsNullOrWhiteSpace(txtSearch.Text))
                     BindToGrid(_allCourses);
                 else
@@ -226,6 +253,7 @@ namespace CourseGuard.Frontend.UserControls.Student
         private void BindToGrid(List<CourseModel> courses)
         {
             _isLoadingCourses = true;
+            dgvCourses.SuspendLayout();
 
             DataTable dt = new DataTable();
             dt.Columns.Add("ID", typeof(int));
@@ -238,14 +266,11 @@ namespace CourseGuard.Frontend.UserControls.Student
 
             foreach (var c in courses)
             {
-                int enrolledCount = 0;
-                try
+                if (!_enrolledCounts.TryGetValue(c.Id, out int enrolledCount))
                 {
-                    enrolledCount = _controller.GetEnrolledCount(c.Id);
-                }
-                catch
-                {
-                    enrolledCount = 0;
+                    try { enrolledCount = _controller.GetEnrolledCount(c.Id); }
+                    catch { enrolledCount = 0; }
+                    _enrolledCounts[c.Id] = enrolledCount;
                 }
 
                 LearningUxPresentation view = StudentCourseUxPresenter.PresentAvailableCourse(c, enrolledCount, DateTime.Now);
@@ -306,6 +331,10 @@ namespace CourseGuard.Frontend.UserControls.Student
                 _isLoadingCourses = false;
                 throw;
             }
+            finally
+            {
+                dgvCourses.ResumeLayout(false);
+            }
         }
 
         // ── Khi chọn dòng → hiện chi tiết ───────────────────────────────
@@ -344,23 +373,32 @@ namespace CourseGuard.Frontend.UserControls.Student
             _activeCourseId = course.Id;
             _activeCourseName = course.Name;
             lblDetailName.ForeColor = MetaTheme.Colors.Accent;
-            lblDetailTeacher.Text = $"👤 Giảng viên: {course.TeacherName}";
+            lblDetailTeacher.Text = $"Giảng viên: {course.TeacherName}";
 
             if (course.StartDate != DateTime.MinValue)
-                lblDetailDates.Text = $"📅 {course.StartDate:dd/MM/yyyy} → {course.EndDate:dd/MM/yyyy}";
+                lblDetailDates.Text = $"Thời gian: {course.StartDate:dd/MM/yyyy} → {course.EndDate:dd/MM/yyyy}";
             else
-                lblDetailDates.Text = "📅 Chưa xác định";
+                lblDetailDates.Text = "Thời gian: Chưa xác định";
 
             // Đếm số sinh viên đã đăng ký
             int count = 0;
-            try
+            if (_enrolledCounts.TryGetValue(courseId, out int cachedCount))
             {
-                count = _controller.GetEnrolledCount(courseId);
-                lblDetailStudents.Text = $"👥 Số sinh viên đã đăng ký: {count}";
+                count = cachedCount;
+                lblDetailStudents.Text = $"Số sinh viên đã đăng ký: {count}";
             }
-            catch
+            else
             {
-                lblDetailStudents.Text = "👥 Không thể tải";
+                try
+                {
+                    count = _controller.GetEnrolledCount(courseId);
+                    _enrolledCounts[courseId] = count;
+                    lblDetailStudents.Text = $"Số sinh viên đã đăng ký: {count}";
+                }
+                catch
+                {
+                    lblDetailStudents.Text = "Số sinh viên: Không thể tải";
+                }
             }
 
             LearningUxPresentation view = StudentCourseUxPresenter.PresentAvailableCourse(course, count, DateTime.Now);
@@ -372,6 +410,8 @@ namespace CourseGuard.Frontend.UserControls.Student
             lblDetailDesc.Text = string.IsNullOrWhiteSpace(course.Description)
                 ? "(Không có mô tả)"
                 : course.Description;
+            PositionDetailActionLabel();
+            pnlCourseDetail.AutoScrollPosition = Point.Empty;
         }
 
         private void DgvCourses_CellClick(object? sender, DataGridViewCellEventArgs e)
@@ -458,6 +498,7 @@ namespace CourseGuard.Frontend.UserControls.Student
             btnViewDetails.Enabled = false;
             _activeCourseId = null;
             _activeCourseName = string.Empty;
+            PositionDetailActionLabel();
         }
 
         // ── Xem chi tiết ─────────────────────────────────────────────────
@@ -474,13 +515,13 @@ namespace CourseGuard.Frontend.UserControls.Student
             int enrolledCount = 0;
             try { enrolledCount = _controller.GetEnrolledCount(course.Id); } catch { }
 
-            string info = $"📚 {course.Name}\n\n" +
-                          $"👤 Giảng viên: {course.TeacherName}\n" +
-                          $"📅 Bắt đầu: {(course.StartDate != DateTime.MinValue ? course.StartDate.ToString("dd/MM/yyyy") : "N/A")}\n" +
-                          $"📅 Kết thúc: {(course.EndDate != DateTime.MinValue ? course.EndDate.ToString("dd/MM/yyyy") : "N/A")}\n" +
-                          $"👥 Số SV đã đăng ký: {enrolledCount}\n" +
-                          $"📋 Trạng thái: {course.Status}\n\n" +
-                          $"📖 Mô tả:\n{(string.IsNullOrWhiteSpace(course.Description) ? "(Không có)" : course.Description)}";
+            string info = $"{course.Name}\n\n" +
+                          $"Giảng viên: {course.TeacherName}\n" +
+                          $"Bắt đầu: {(course.StartDate != DateTime.MinValue ? course.StartDate.ToString("dd/MM/yyyy") : "N/A")}\n" +
+                          $"Kết thúc: {(course.EndDate != DateTime.MinValue ? course.EndDate.ToString("dd/MM/yyyy") : "N/A")}\n" +
+                          $"Số SV đã đăng ký: {enrolledCount}\n" +
+                          $"Trạng thái: {course.Status}\n\n" +
+                          $"Mô tả:\n{(string.IsNullOrWhiteSpace(course.Description) ? "(Không có)" : course.Description)}";
 
             MetaTheme.ShowModernDialog(info, "Chi tiết khóa học");
         }

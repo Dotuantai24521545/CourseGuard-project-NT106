@@ -28,8 +28,8 @@ namespace CourseGuard.Frontend.Forms.Teacher
         private readonly Color _border = AppColors.BorderStrong;
         private readonly Color _optionFill = AppColors.BgInput;
         private readonly Color _primary = AppColors.AccentBlue;
-        private readonly Color _primaryDisabled = AppColors.IsDarkMode ? Color.FromArgb(51, 91, 145) : Color.FromArgb(190, 216, 255);
-        private readonly Color _cancelFill = AppColors.IsDarkMode ? AppColors.BgCardHover : Color.FromArgb(241, 245, 249);
+        private readonly Color _primaryDisabled = Color.FromArgb(190, 216, 255);
+        private readonly Color _cancelFill = Color.FromArgb(241, 245, 249);
 
         public string PollQuestion => _questionBox.Text.Trim();
 
@@ -240,7 +240,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
             var settings = new Button
             {
                 Dock = DockStyle.Fill,
-                Text = "⚙",
+                Text = "Tùy chọn",
                 BackColor = _surface,
                 ForeColor = _text,
                 FlatStyle = FlatStyle.Flat,

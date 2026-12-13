@@ -87,7 +87,7 @@ namespace CourseGuard.Frontend.Forms.Admin
             lblTitle.ForeColor = AppColors.TextPrimary;
 
             // Modern Close Button — flush with right edge
-            btnClose.Text = "\u2715";
+            btnClose.Text = "X";
             btnClose.Font = new Font("Segoe UI", 13, FontStyle.Regular);
             btnClose.Dock = DockStyle.Right;
             btnClose.Width = 64; // 4:3 ratio: height=48, width=48*4/3=64
@@ -134,9 +134,9 @@ namespace CourseGuard.Frontend.Forms.Admin
             btn.Text = "";     // Prevent Button from drawing its own text (we draw in Paint)
             btn.FlatStyle = FlatStyle.Flat;
             btn.FlatAppearance.BorderSize = 0;
-            btn.FlatAppearance.MouseOverBackColor = Color.FromArgb(35, 40, 60);
-            btn.FlatAppearance.MouseDownBackColor = Color.FromArgb(45, 50, 75);
-            btn.BackColor = Color.FromArgb(24, 28, 43);
+            btn.FlatAppearance.MouseOverBackColor = AppColors.BgCardHover;
+            btn.FlatAppearance.MouseDownBackColor = AppColors.BgElevated;
+            btn.BackColor = AppColors.BgCard;
             btn.UseVisualStyleBackColor = false;
             btn.Font = new Font("Segoe UI", 10, FontStyle.Regular);
             btn.Cursor = Cursors.Hand;
@@ -160,7 +160,7 @@ namespace CourseGuard.Frontend.Forms.Admin
 
             // Draw text
             Color fg = isActive ? accentColor : AppColors.TextSecondary;
-            Font font = isActive ? new Font("Segoe UI", 10, FontStyle.Bold) : new Font("Segoe UI", 10, FontStyle.Regular);
+            using Font font = isActive ? new Font("Segoe UI", 10, FontStyle.Bold) : new Font("Segoe UI", 10, FontStyle.Regular);
             TextRenderer.DrawText(e.Graphics, text, font,
                 new Rectangle(0, 0, btn.Width, btn.Height - 4),
                 fg, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
@@ -194,7 +194,9 @@ namespace CourseGuard.Frontend.Forms.Admin
             // Info Tab layout
             TableLayoutPanel tlpInfo = new TableLayoutPanel
             {
-                Dock = DockStyle.Fill,
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 ColumnCount = 1,
                 RowCount = 6,
                 Padding = new Padding(10, 10, 10, 10)
@@ -216,6 +218,7 @@ namespace CourseGuard.Frontend.Forms.Admin
 
             pnlInfoTab.Controls.Add(tlpInfo);
             tlpInfo.BringToFront();
+            MouseWheelScrollHelper.Enable(pnlInfoTab);
 
             // Student Tab layout
             TableLayoutPanel tlpStudent = new TableLayoutPanel
@@ -793,7 +796,7 @@ namespace CourseGuard.Frontend.Forms.Admin
                 txt = new TextBox { Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, ReadOnly = true, BackColor = AppColors.BgInput, ForeColor = AppColors.TextPrimary, Font = new Font("Segoe UI", 10), Cursor = Cursors.Hand, TabStop = false };
                 txt.AutoSize = false;
 
-                btn = new Button { Dock = DockStyle.Right, Width = 36, FlatStyle = FlatStyle.Flat, Text = "📅", Cursor = Cursors.Hand, BackColor = AppColors.BgInput, ForeColor = AppColors.TextSecondary, Font = new Font("Segoe UI Symbol", 8.5f), TabStop = false, UseVisualStyleBackColor = false };
+                btn = new Button { Dock = DockStyle.Right, Width = 36, FlatStyle = FlatStyle.Flat, Text = "Lịch", Cursor = Cursors.Hand, BackColor = AppColors.BgInput, ForeColor = AppColors.TextSecondary, Font = new Font("Segoe UI Symbol", 8.5f), TabStop = false, UseVisualStyleBackColor = false };
                 btn.FlatAppearance.BorderSize = 0;
                 btn.FlatAppearance.MouseOverBackColor = AppColors.BgCardHover;
                 btn.FlatAppearance.MouseDownBackColor = AppColors.BgElevated;
@@ -817,7 +820,7 @@ namespace CourseGuard.Frontend.Forms.Admin
                     FormBorderStyle = FormBorderStyle.None,
                     AutoSize = true,
                     AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                    BackColor = Color.FromArgb(30, 30, 46)
+                    BackColor = AppColors.BgCard
                 };
 
                 var mc = new MonthCalendar

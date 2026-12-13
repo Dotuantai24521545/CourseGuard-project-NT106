@@ -88,7 +88,7 @@ namespace CourseGuard.Frontend.Forms.Admin
             this.btnClose.Dock = System.Windows.Forms.DockStyle.Right;
             this.btnClose.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
             this.btnClose.FlatAppearance.BorderSize = 0;
-            this.btnClose.Text = "✕";
+            this.btnClose.Text = "X";
             this.btnClose.Font = new System.Drawing.Font("Segoe UI", 13F);
             this.btnClose.Width = 64;
             this.btnClose.Cursor = System.Windows.Forms.Cursors.Hand;

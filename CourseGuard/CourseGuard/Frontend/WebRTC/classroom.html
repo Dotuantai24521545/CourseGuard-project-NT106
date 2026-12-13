@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="description" content="CourseGuard Live Classroom media canvas for WebRTC video and screen sharing." />
-    <title>CourseGuard Live Classroom Media Canvas</title>
+    <title>CourseGuard Meet</title>
     <link rel="stylesheet" href="./classroom.css" />
 </head>
 <body>
@@ -12,7 +12,19 @@
         <section id="mainStage" class="main-stage" aria-label="Focused classroom media"></section>
         <section id="filmstrip" class="filmstrip" aria-label="Participant cameras"></section>
     </main>
+
     <button type="button" id="resumeAudio" hidden>Phát âm thanh lớp học</button>
+
+    <footer id="meetDock" class="meet-dock" aria-label="Điều khiển cuộc họp">
+        <div class="meet-dock-controls">
+            <button type="button" id="btnDockMic" class="meet-ctrl-btn" title="Bật/Tắt Micro" aria-label="Micro"></button>
+            <button type="button" id="btnDockCam" class="meet-ctrl-btn" title="Bật/Tắt Camera" aria-label="Camera"></button>
+            <button type="button" id="btnDockHand" class="meet-ctrl-btn" title="Giơ tay phát biểu" aria-label="Giơ tay"></button>
+            <button type="button" id="btnDockScreen" class="meet-ctrl-btn" title="Chia sẻ màn hình" aria-label="Chia sẻ màn hình"></button>
+            <button type="button" id="btnDockChat" class="meet-ctrl-btn" title="Chat lớp học" aria-label="Chat lớp học"></button>
+            <button type="button" id="btnDockLeave" class="meet-ctrl-btn danger" title="Rời lớp học" aria-label="Rời lớp học"></button>
+        </div>
+    </footer>
 
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <script src="./supabase-signaling.js"></script>

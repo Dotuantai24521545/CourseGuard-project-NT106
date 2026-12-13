@@ -15,6 +15,7 @@
 
 using System;
 using System.Drawing;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace CourseGuard.Frontend.Theme
@@ -25,54 +26,60 @@ namespace CourseGuard.Frontend.Theme
     /// </summary>
     public static class AppColors
     {
+        private const int WM_SETREDRAW = 0x000B;
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        /// <summary>
+        /// Suspends Win32 redraw and WinForms layout while applying theme or swapping tab controls
+        /// to eliminate GDI+ flicker. Always restores redraw in a finally block.
+        /// </summary>
+        public static void ExecuteWithFrozenRedraw(Control? control, Action updateAction)
+        {
+            ArgumentNullException.ThrowIfNull(updateAction);
+            if (control == null || control.IsDisposed)
+            {
+                updateAction();
+                return;
+            }
+
+            bool frozeHandle = control.IsHandleCreated;
+            if (frozeHandle)
+                SendMessage(control.Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
+
+            control.SuspendLayout();
+            try
+            {
+                updateAction();
+            }
+            finally
+            {
+                control.ResumeLayout(true);
+                if (frozeHandle && !control.IsDisposed && control.IsHandleCreated)
+                {
+                    SendMessage(control.Handle, WM_SETREDRAW, new IntPtr(1), IntPtr.Zero);
+                    control.Invalidate(true);
+                    control.Update();
+                }
+            }
+        }
+
         // ═══════════════════════════════════════════════════════════════
         //  MODE TOGGLE
         // ═══════════════════════════════════════════════════════════════
 
-        private static bool _isDarkMode = true;
+        private static bool _isDarkMode = false;
 
-        /// <summary>Gets or sets the current theme mode. Changing this
-        /// does NOT automatically repaint — call <see cref="ApplyTheme"/>.</summary>
+        /// <summary>Light Mode only — Dark Mode has been removed for UI consistency.</summary>
         public static bool IsDarkMode
         {
             get => _isDarkMode;
-            set => _isDarkMode = value;
+            set => _isDarkMode = false;
         }
 
         // ═══════════════════════════════════════════════════════════════
-        //  DARK PALETTE (constants — never change at runtime)
-        // ═══════════════════════════════════════════════════════════════
-
-        private static class Dark
-        {
-            // Surfaces
-            public static readonly Color BgBase       = ColorTranslator.FromHtml("#16161A");
-            public static readonly Color BgCard       = ColorTranslator.FromHtml("#1E1E2E");
-            public static readonly Color BgCardHover  = ColorTranslator.FromHtml("#252535");
-            public static readonly Color BgSidebar    = ColorTranslator.FromHtml("#131320");
-            public static readonly Color BgInput      = ColorTranslator.FromHtml("#191930");
-            public static readonly Color BgElevated   = ColorTranslator.FromHtml("#1C1C30");
-
-            // Text
-            public static readonly Color TextPrimary  = ColorTranslator.FromHtml("#F1F5F9");
-            public static readonly Color TextSecondary= ColorTranslator.FromHtml("#94A3B8");
-            public static readonly Color TextMuted    = ColorTranslator.FromHtml("#475569");
-
-            // Borders
-            public static readonly Color Border       = Color.FromArgb(20, 255, 255, 255);
-            public static readonly Color BorderStrong = Color.FromArgb(40, 255, 255, 255);
-            public static readonly Color GridBorder   = Color.FromArgb(40, 40, 55);
-
-            // Chart helpers
-            public static readonly Color ChartFill    = Color.FromArgb(40, 59, 130, 246);
-            public static readonly Color GridLine     = Color.FromArgb(15, 255, 255, 255);
-            public static readonly Color BarInactive  = ColorTranslator.FromHtml("#252535");
-            public static readonly Color HeatmapOff   = ColorTranslator.FromHtml("#252535");
-            public static readonly Color ProgressTrack= ColorTranslator.FromHtml("#16161A");
-        }
-
-        // ═══════════════════════════════════════════════════════════════
-        //  LIGHT PALETTE
+        //  LIGHT PALETTE (single unified theme)
         // ═══════════════════════════════════════════════════════════════
 
         private static class Light
@@ -104,14 +111,13 @@ namespace CourseGuard.Frontend.Theme
         }
 
         // ═══════════════════════════════════════════════════════════════
-        //  SHARED (mode-invariant) accent & status colors
+        //  SHARED accent & status colors (Light Mode)
         // ═══════════════════════════════════════════════════════════════
 
-        // Accent: richer in light mode, calmer in dark mode.
-        public static Color AccentBlue     => _isDarkMode ? ColorTranslator.FromHtml("#60A5FA") : ColorTranslator.FromHtml("#2563EB");
-        public static Color AccentHover    => _isDarkMode ? ColorTranslator.FromHtml("#3B82F6") : ColorTranslator.FromHtml("#1D4ED8");
-        public static Color AccentPressed  => _isDarkMode ? ColorTranslator.FromHtml("#2563EB") : ColorTranslator.FromHtml("#1E40AF");
-        public static Color AccentSoft     => _isDarkMode ? Color.FromArgb(36, 96, 165, 250) : Color.FromArgb(28, 37, 99, 235);
+        public static readonly Color AccentBlue    = ColorTranslator.FromHtml("#2563EB");
+        public static readonly Color AccentHover   = ColorTranslator.FromHtml("#1D4ED8");
+        public static readonly Color AccentPressed = ColorTranslator.FromHtml("#1E40AF");
+        public static readonly Color AccentSoft    = Color.FromArgb(28, 37, 99, 235);
 
         // Status
         public static readonly Color Success        = ColorTranslator.FromHtml("#22C55E");
@@ -126,77 +132,51 @@ namespace CourseGuard.Frontend.Theme
         public static readonly Color StarEmpty      = ColorTranslator.FromHtml("#475569");
 
         // ═══════════════════════════════════════════════════════════════
-        //  DYNAMIC PROPERTIES — resolve via IsDarkMode
+        //  THEME TOKENS (Light Mode)
         // ═══════════════════════════════════════════════════════════════
 
         // ── Surfaces ────────────────────────────────────────────────
-        public static Color BgBase       => _isDarkMode ? Dark.BgBase       : Light.BgBase;
-        public static Color BgCard       => _isDarkMode ? Dark.BgCard       : Light.BgCard;
-        public static Color BgCardHover  => _isDarkMode ? Dark.BgCardHover  : Light.BgCardHover;
-        public static Color BgSidebar    => _isDarkMode ? Dark.BgSidebar    : Light.BgSidebar;
-        public static Color BgInput      => _isDarkMode ? Dark.BgInput      : Light.BgInput;
-        public static Color BgElevated   => _isDarkMode ? Dark.BgElevated   : Light.BgElevated;
+        public static Color BgBase       => Light.BgBase;
+        public static Color BgCard       => Light.BgCard;
+        public static Color BgCardHover  => Light.BgCardHover;
+        public static Color BgSidebar    => Light.BgSidebar;
+        public static Color BgInput      => Light.BgInput;
+        public static Color BgElevated   => Light.BgElevated;
 
         // ── Text ────────────────────────────────────────────────────
-        public static Color TextPrimary  => _isDarkMode ? Dark.TextPrimary  : Light.TextPrimary;
-        public static Color TextSecondary=> _isDarkMode ? Dark.TextSecondary: Light.TextSecondary;
-        public static Color TextMuted    => _isDarkMode ? Dark.TextMuted    : Light.TextMuted;
+        public static Color TextPrimary  => Light.TextPrimary;
+        public static Color TextSecondary=> Light.TextSecondary;
+        public static Color TextMuted    => Light.TextMuted;
 
         // ── Borders ─────────────────────────────────────────────────
-        public static Color Border       => _isDarkMode ? Dark.Border       : Light.Border;
-        public static Color BorderStrong => _isDarkMode ? Dark.BorderStrong : Light.BorderStrong;
-        public static Color GridBorder   => _isDarkMode ? Dark.GridBorder   : Light.GridBorder;
+        public static Color Border       => Light.Border;
+        public static Color BorderStrong => Light.BorderStrong;
+        public static Color GridBorder   => Light.GridBorder;
 
         // ── Chart / Data-viz ────────────────────────────────────────
-        public static Color ChartLine    => AccentBlue;                                        // Always blue
-        public static Color ChartFill    => _isDarkMode ? Dark.ChartFill    : Light.ChartFill;
-        public static Color GridLine     => _isDarkMode ? Dark.GridLine     : Light.GridLine;
+        public static Color ChartLine    => AccentBlue;
+        public static Color ChartFill    => Light.ChartFill;
+        public static Color GridLine     => Light.GridLine;
         public static Color BarActive    => AccentBlue;
-        public static Color BarInactive  => _isDarkMode ? Dark.BarInactive  : Light.BarInactive;
-        public static Color HeatmapOn   => AccentBlue;
-        public static Color HeatmapOff  => _isDarkMode ? Dark.HeatmapOff   : Light.HeatmapOff;
-        public static Color ProgressTrack=> _isDarkMode ? Dark.ProgressTrack: Light.ProgressTrack;
+        public static Color BarInactive  => Light.BarInactive;
+        public static Color HeatmapOn    => AccentBlue;
+        public static Color HeatmapOff   => Light.HeatmapOff;
+        public static Color ProgressTrack=> Light.ProgressTrack;
 
         // ── Sidebar-specific tokens ─────────────────────────────────
-        public static Color SidebarTextPrimary => _isDarkMode
-            ? TextPrimary
-            : Color.White;
-        public static Color SidebarTextSecondary => _isDarkMode
-            ? TextSecondary
-            : ColorTranslator.FromHtml("#DBEAFE");
-        public static Color SidebarTextMuted => _isDarkMode
-            ? TextMuted
-            : ColorTranslator.FromHtml("#BFDBFE");
-        public static Color SidebarHeadingText => _isDarkMode
-            ? ColorTranslator.FromHtml("#E0F2FE")
-            : Color.White;
-        public static Color SidebarHeadingAccent => _isDarkMode
-            ? AccentBlue
-            : Color.White;
-        public static Color SidebarHeadingBg => _isDarkMode
-            ? Color.FromArgb(28, 96, 165, 250)
-            : Color.FromArgb(36, 255, 255, 255);
-        public static Color SidebarItemHover => _isDarkMode
-            ? BgCardHover
-            : Color.FromArgb(38, 255, 255, 255);
-        public static Color SidebarItemActive => _isDarkMode
-            ? AccentSoft
-            : AccentHover;
-        public static Color SidebarActiveIndicator => _isDarkMode
-            ? AccentBlue
-            : Color.White;
-        public static Color SidebarIconActive => _isDarkMode
-            ? AccentBlue
-            : Color.White;
-        public static Color SidebarLogoutText => _isDarkMode
-            ? TextSecondary
-            : ColorTranslator.FromHtml("#DBEAFE");
-        public static Color SidebarLogoutHoverText => _isDarkMode
-            ? Danger
-            : Color.White;
-        public static Color SidebarLogoutHoverBg => _isDarkMode
-            ? BgCardHover
-            : Color.FromArgb(42, 255, 255, 255);
+        public static readonly Color SidebarTextPrimary    = Color.White;
+        public static readonly Color SidebarTextSecondary  = ColorTranslator.FromHtml("#DBEAFE");
+        public static readonly Color SidebarTextMuted      = ColorTranslator.FromHtml("#BFDBFE");
+        public static readonly Color SidebarHeadingText    = Color.White;
+        public static readonly Color SidebarHeadingAccent  = Color.White;
+        public static readonly Color SidebarHeadingBg      = Color.FromArgb(36, 255, 255, 255);
+        public static readonly Color SidebarItemHover      = Color.FromArgb(38, 255, 255, 255);
+        public static readonly Color SidebarItemActive     = AccentHover;
+        public static readonly Color SidebarActiveIndicator= Color.White;
+        public static readonly Color SidebarIconActive     = Color.White;
+        public static readonly Color SidebarLogoutText     = ColorTranslator.FromHtml("#DBEAFE");
+        public static readonly Color SidebarLogoutHoverText= Color.White;
+        public static readonly Color SidebarLogoutHoverBg  = Color.FromArgb(42, 255, 255, 255);
 
         private static readonly Color TransparentBackColor = Color.Transparent;
 
@@ -368,9 +348,7 @@ namespace CourseGuard.Frontend.Theme
             {
                 btn.BackColor = BgCard;
                 btn.ForeColor = accentColor;   // Preserve the unique accent
-                btn.FlatAppearance.BorderColor = IsDarkMode
-                    ? Color.FromArgb(50, 50, 70)
-                    : Color.FromArgb(203, 213, 225);
+                btn.FlatAppearance.BorderColor = Color.FromArgb(203, 213, 225);
                 btn.FlatAppearance.BorderSize = 1;
                 btn.FlatAppearance.MouseOverBackColor = BgCardHover;
                 btn.FlatAppearance.MouseDownBackColor = BgElevated;
@@ -393,11 +371,11 @@ namespace CourseGuard.Frontend.Theme
 
             if (variant == "secondary")
             {
-                btn.BackColor = IsDarkMode ? BgCardHover : ColorTranslator.FromHtml("#F8FAFC");
+                btn.BackColor = ColorTranslator.FromHtml("#F8FAFC");
                 btn.ForeColor = TextPrimary;
                 btn.FlatAppearance.BorderColor = BorderStrong;
                 btn.FlatAppearance.BorderSize = 1;
-                btn.FlatAppearance.MouseOverBackColor = IsDarkMode ? BgElevated : ColorTranslator.FromHtml("#EEF2F7");
+                btn.FlatAppearance.MouseOverBackColor = ColorTranslator.FromHtml("#EEF2F7");
                 btn.FlatAppearance.MouseDownBackColor = BgElevated;
                 btn.Cursor = Cursors.Hand;
                 return;
@@ -450,14 +428,12 @@ namespace CourseGuard.Frontend.Theme
             }
             else
             {
-                // Secondary: visible bg + border in BOTH modes
-                btn.BackColor = IsDarkMode ? BgCard : Color.FromArgb(241, 245, 249); // slate-100 in light
+                // Secondary: visible bg + border in Light Mode
+                btn.BackColor = Color.FromArgb(241, 245, 249); // slate-100
                 btn.ForeColor = TextPrimary;
-                btn.FlatAppearance.BorderColor = IsDarkMode
-                    ? Color.FromArgb(50, 50, 70)
-                    : Color.FromArgb(203, 213, 225); // slate-300
+                btn.FlatAppearance.BorderColor = Color.FromArgb(203, 213, 225); // slate-300
                 btn.FlatAppearance.BorderSize = 1;
-                btn.FlatAppearance.MouseOverBackColor = IsDarkMode ? BgCardHover : Color.FromArgb(226, 232, 240); // slate-200 in light
+                btn.FlatAppearance.MouseOverBackColor = Color.FromArgb(226, 232, 240); // slate-200
                 btn.FlatAppearance.MouseDownBackColor = BgElevated;
             }
 
