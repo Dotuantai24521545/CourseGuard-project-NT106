@@ -452,23 +452,22 @@ namespace CourseGuard.Frontend.Theme
                 Form? parentForm = this.FindForm();
                 if (parentForm != null)
                 {
-                    // Suppress flicker during bulk color update
-                    parentForm.SuspendLayout();
-
-                    parentForm.BackColor = AppColors.BgBase;
-                    parentForm.ForeColor = AppColors.TextPrimary;
-
-                    // Comprehensive recursive repaint
-                    AppColors.ApplyTheme(parentForm);
-
-                    parentForm.ResumeLayout(true);
-                    parentForm.Refresh();   // immediate
+                    AppColors.ExecuteWithFrozenRedraw(parentForm, () =>
+                    {
+                        parentForm.BackColor = AppColors.BgBase;
+                        parentForm.ForeColor = AppColors.TextPrimary;
+                        AppColors.ApplyTheme(parentForm);
+                        BackColor = AppColors.BgCard;
+                        ApplyChildTheme();
+                    });
+                }
+                else
+                {
+                    BackColor = AppColors.BgCard;
+                    ApplyChildTheme();
+                    Invalidate();
                 }
 
-                // Repaint self
-                BackColor = AppColors.BgCard;
-                ApplyChildTheme();
-                Invalidate();
                 ThemeToggled?.Invoke(this, EventArgs.Empty);
             }
             else if (_useStudentTopbar && _notificationRect.Contains(e.Location))

@@ -15,6 +15,7 @@
 
 using System;
 using System.Drawing;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace CourseGuard.Frontend.Theme
@@ -25,11 +26,50 @@ namespace CourseGuard.Frontend.Theme
     /// </summary>
     public static class AppColors
     {
+        private const int WM_SETREDRAW = 0x000B;
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        /// <summary>
+        /// Suspends Win32 redraw and WinForms layout while applying theme or swapping tab controls
+        /// to eliminate GDI+ flicker. Always restores redraw in a finally block.
+        /// </summary>
+        public static void ExecuteWithFrozenRedraw(Control? control, Action updateAction)
+        {
+            ArgumentNullException.ThrowIfNull(updateAction);
+            if (control == null || control.IsDisposed)
+            {
+                updateAction();
+                return;
+            }
+
+            bool frozeHandle = control.IsHandleCreated;
+            if (frozeHandle)
+                SendMessage(control.Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
+
+            control.SuspendLayout();
+            try
+            {
+                updateAction();
+            }
+            finally
+            {
+                control.ResumeLayout(true);
+                if (frozeHandle && !control.IsDisposed && control.IsHandleCreated)
+                {
+                    SendMessage(control.Handle, WM_SETREDRAW, new IntPtr(1), IntPtr.Zero);
+                    control.Invalidate(true);
+                    control.Update();
+                }
+            }
+        }
+
         // ═══════════════════════════════════════════════════════════════
         //  MODE TOGGLE
         // ═══════════════════════════════════════════════════════════════
 
-        private static bool _isDarkMode = true;
+        private static bool _isDarkMode = false;
 
         /// <summary>Gets or sets the current theme mode. Changing this
         /// does NOT automatically repaint — call <see cref="ApplyTheme"/>.</summary>

@@ -39,6 +39,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
         private readonly List<CourseSelectorItem> _courseSelectorItems = new();
         private readonly List<int> _recentCourseIds = new();
         private Dictionary<string, Func<UserControl>> _routes = new();
+        private DashboardTabCache _tabCache = null!;
         private CourseFirstSidebarControl _sidebar = null!;
         private TopbarPanel _topbar = null!;
         private Panel _rightPanel = null!;
@@ -67,10 +68,10 @@ namespace CourseGuard.Frontend.Forms.Teacher
             string avatarPath = profile?.AvatarPath ?? UserSessionContext.CurrentAvatarPath;
             UserSessionContext.UpdateProfile(_teacherName, avatarPath);
 
-            AppColors.IsDarkMode = false;
             InitializeComponent();
             SearchFocusManager.Install(this);
             BuildStudentStyleShell();
+            _tabCache = new DashboardTabCache(_content);
             InitializeNavigation();
             if (focusSecurityOnStart)
             {
@@ -121,7 +122,11 @@ namespace CourseGuard.Frontend.Forms.Teacher
                 NotificationPreviewItems = Array.Empty<string>()
             };
             _ = RefreshTopbarMetricsAsync();
-            _topbar.ThemeToggled += (_, _) => _sidebar.Invalidate(true);
+            _topbar.ThemeToggled += (_, _) =>
+            {
+                _tabCache?.OnThemeToggled();
+                _sidebar.Invalidate(true);
+            };
             _topbar.LogoutRequested += (_, _) => LogoutCurrentUser();
             _topbar.NavigationRequested += Topbar_NavigationRequested;
             _topbar.QuickSearchRequested += Topbar_QuickSearchRequested;
@@ -699,7 +704,13 @@ namespace CourseGuard.Frontend.Forms.Teacher
             _sidebar.SetActiveGlobalItem(pageName);
             ConfigureGlobalPageChrome(pageName);
 
-            LoadUI(factory());
+            _tabCache.ShowCachedPage(pageName, factory, uc =>
+            {
+                if (uc is UC_TeacherProfile profile)
+                {
+                    profile.PasswordChangedSuccessfully += (s, e) => UnlockDashboard();
+                }
+            });
 
             if (focusSecurity)
                 FocusProfileSecuritySection();
@@ -802,18 +813,11 @@ namespace CourseGuard.Frontend.Forms.Teacher
 
         private void LoadUI(UserControl uc)
         {
-            foreach (Control control in _content.Controls)
-                control.Dispose();
-
-            _content.Controls.Clear();
             if (uc is UC_TeacherProfile profile)
             {
                 profile.PasswordChangedSuccessfully += (s, e) => UnlockDashboard();
             }
-            uc.Dock = DockStyle.Fill;
-            uc.BackColor = AppColors.BgBase;
-            _content.Controls.Add(uc);
-            AppColors.ApplyTheme(uc);
+            _tabCache.ShowTransientPage(uc);
         }
 
         private void UnlockDashboard()
@@ -841,6 +845,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
             }
             SupabaseRealtimeChatService.Instance.OnChatChanged -= OnChatRealtimeChanged;
             SupabaseRealtimeChatService.Instance.Stop();
+            _tabCache?.Dispose();
             base.OnFormClosing(e);
         }
 
@@ -971,7 +976,12 @@ namespace CourseGuard.Frontend.Forms.Teacher
             {
                 _sidebar.SetActiveGlobalItem(_currentPageName);
                 ConfigureGlobalPageChrome(_currentPageName);
-                LoadUI(factory());
+                _tabCache.InvalidatePage(_currentPageName);
+                _tabCache.ShowCachedPage(_currentPageName, factory, uc =>
+                {
+                    if (uc is UC_TeacherProfile profile)
+                        profile.PasswordChangedSuccessfully += (s, e) => UnlockDashboard();
+                });
             }
             else if (_currentPageName == NotificationPage)
             {

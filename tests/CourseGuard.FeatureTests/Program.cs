@@ -5935,6 +5935,22 @@ Run("dashboard grid styler enables double buffering on DataGridView", () =>
     AssertTrue(prop != null, "DataGridView.DoubleBuffered property must exist");
     AssertTrue((bool)(prop!.GetValue(grid) ?? false), "DashboardGridStyler.Apply must enable DoubleBuffered");
 });
+Run("theme tokens unify light mode palette and tab cache reuses controls", () =>
+{
+    AssertTrue(ColorPalette.LightMode.Base != MetaTheme.Colors.FormBg, "ColorPalette.LightMode must return light base color, not dark MetaTheme");
+    AssertTrue(ColorPalette.LightMode.Base.GetBrightness() > 0.8f, "ColorPalette.LightMode.Base must be light");
+
+    using Panel host = new();
+    using DashboardTabCache cache = new(host);
+    int createdCount = 0;
+    UserControl tabA = cache.ShowCachedPage("A", () => { createdCount++; return new UserControl { Name = "A" }; });
+    UserControl tabB = cache.ShowCachedPage("B", () => { createdCount++; return new UserControl { Name = "B" }; });
+    UserControl tabA2 = cache.ShowCachedPage("A", () => { createdCount++; return new UserControl { Name = "A2" }; });
+
+    AssertEqual(2, createdCount);
+    AssertTrue(ReferenceEquals(tabA, tabA2), "DashboardTabCache must reuse cached UserControl instance");
+    AssertTrue(tabA.Visible && !tabB.Visible, "Only active cached tab should remain visible");
+});
 TestRunner.PrintSummary();
 
 Console.WriteLine(Environment.ExitCode == 0 ? "Feature tests passed." : "Feature tests failed.");

@@ -45,6 +45,7 @@ namespace CourseGuard.Frontend.Forms.Student
         private const string ProfileTitle = "H\u1ed3 s\u01a1 c\u00e1 nh\u00e2n";
 
         private Dictionary<string, Func<UserControl>> _nav = new();
+        private DashboardTabCache _tabCache = null!;
         private CourseGuard.Backend.Models.UserModel currentUser;
         private readonly CourseGuardDbContext _dbContext = new("");
         private readonly CourseController _courseController;
@@ -67,7 +68,6 @@ namespace CourseGuard.Frontend.Forms.Student
         public StudentDashboard(CourseGuard.Backend.Models.UserModel user, bool focusSecurityOnStart = false)
         {
             currentUser = user;
-            AppColors.IsDarkMode = false;
             InitializeComponent();
             _chatController = new ChatController(_dbContext);
             _courseController = new CourseController(_dbContext);
@@ -107,7 +107,11 @@ namespace CourseGuard.Frontend.Forms.Student
                 NotificationCount = notificationCount,
                 NotificationPreviewItems = BuildNotificationPreviewItems(notifications)
             };
-            _topbar.ThemeToggled += (_, _) => _sidebar.Invalidate(true);
+            _topbar.ThemeToggled += (_, _) =>
+            {
+                _tabCache?.OnThemeToggled();
+                _sidebar.Invalidate(true);
+            };
             _topbar.LogoutRequested += (_, _) => LogoutCurrentUser();
             _topbar.NavigationRequested += Topbar_NavigationRequested;
             _topbar.QuickSearchRequested += Topbar_QuickSearchRequested;
@@ -139,6 +143,7 @@ namespace CourseGuard.Frontend.Forms.Student
 
             // Assemble: mainboard Fill first, then banner/topbar Top docks above
             _rightPanel.Controls.Add(mainboard);
+            _tabCache = new DashboardTabCache(mainboard);
             _rightPanel.Controls.Add(_forceChangePasswordBanner);
             _rightPanel.Controls.Add(_topbar);
 
@@ -674,7 +679,14 @@ namespace CourseGuard.Frontend.Forms.Student
             _sidebar.SetActiveGlobalItem(pageName);
             ConfigureGlobalPageChrome(pageName);
 
-            LoadUI(factory());
+            _tabCache.ShowCachedPage(pageName, factory, uc =>
+            {
+                if (uc is UC_Profile profile)
+                {
+                    profile.PasswordChangedSuccessfully += (s, e) => UnlockDashboard();
+                }
+            });
+            ApplyPendingSearchIfAny(mainboard.Controls.OfType<UserControl>().FirstOrDefault(c => c.Visible));
 
             if (focusSecurity)
                 FocusProfileSecuritySection();
@@ -907,7 +919,12 @@ namespace CourseGuard.Frontend.Forms.Student
             {
                 _sidebar.SetActiveGlobalItem(_currentPageName);
                 ConfigureGlobalPageChrome(_currentPageName);
-                LoadUI(factory());
+                _tabCache.InvalidatePage(_currentPageName);
+                _tabCache.ShowCachedPage(_currentPageName, factory, uc =>
+                {
+                    if (uc is UC_Profile profile)
+                        profile.PasswordChangedSuccessfully += (s, e) => UnlockDashboard();
+                });
             }
 
             _sidebar.Invalidate();
@@ -929,24 +946,16 @@ namespace CourseGuard.Frontend.Forms.Student
 
         private void LoadUI(UserControl uc)
         {
-            // Dispose old UCs to prevent memory leak
-            foreach (Control ctrl in mainboard.Controls)
-            {
-                ctrl.Dispose();
-            }
-            mainboard.Controls.Clear();
-
             if (uc is UC_Profile profile)
             {
                 profile.PasswordChangedSuccessfully += (s, e) => UnlockDashboard();
             }
+            _tabCache.ShowTransientPage(uc);
+            ApplyPendingSearchIfAny(uc);
+        }
 
-            uc.Dock = DockStyle.Fill;
-            uc.BackColor = AppColors.BgBase;
-            mainboard.Controls.Add(uc);
-
-            AppColors.ApplyTheme(uc);
-
+        private void ApplyPendingSearchIfAny(UserControl? uc)
+        {
             if (!string.IsNullOrWhiteSpace(_pendingGlobalSearchKeyword)
                 && uc is IStudentSearchTarget searchTarget)
             {
@@ -986,6 +995,7 @@ namespace CourseGuard.Frontend.Forms.Student
             _reminderService?.Dispose();
             SupabaseRealtimeChatService.Instance.OnChatChanged -= OnChatRealtimeChanged;
             SupabaseRealtimeChatService.Instance.Stop();
+            _tabCache?.Dispose();
             base.OnFormClosing(e);
         }
 
