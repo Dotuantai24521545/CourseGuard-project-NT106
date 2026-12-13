@@ -5927,6 +5927,14 @@ Run("student dashboard loads and reloads chat unread badge", RunStudentDashboard
 Run("course chat panel advances read watermark after refresh", RunStudentChatPageReadWatermarkSourceTests);
 Run("course management and security requirements", RunCourseManagementAndSecurityTests);
 Run("api monitor receiver reassembles fragmented websocket frames", RunApiMonitorReceiverFragmentationTestsAsync);
+Run("dashboard grid styler enables double buffering on DataGridView", () =>
+{
+    using DataGridView grid = new();
+    DashboardGridStyler.Apply(grid);
+    PropertyInfo? prop = typeof(DataGridView).GetProperty("DoubleBuffered", BindingFlags.Instance | BindingFlags.NonPublic);
+    AssertTrue(prop != null, "DataGridView.DoubleBuffered property must exist");
+    AssertTrue((bool)(prop!.GetValue(grid) ?? false), "DashboardGridStyler.Apply must enable DoubleBuffered");
+});
 TestRunner.PrintSummary();
 
 Console.WriteLine(Environment.ExitCode == 0 ? "Feature tests passed." : "Feature tests failed.");

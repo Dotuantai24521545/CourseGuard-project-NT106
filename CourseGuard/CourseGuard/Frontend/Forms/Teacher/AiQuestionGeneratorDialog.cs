@@ -211,9 +211,14 @@ namespace CourseGuard.Frontend.Forms.Teacher
             int easy = (int)_numEasy.Value;
             int medium = (int)_numMedium.Value;
             int hard = (int)_numHard.Value;
-            if (easy + medium + hard is < 1 or > AiQuestionGeneratorService.MaxQuestionCount)
+            if (easy + medium + hard <= 0)
             {
-                MessageBox.Show(this, $"Chọn tổng số câu từ 1 đến {AiQuestionGeneratorService.MaxQuestionCount}.",
+                MessageBox.Show(this, "Vui lòng chọn ít nhất 1 câu hỏi.", "Số lượng câu hỏi", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (easy + medium + hard > AiQuestionGeneratorService.MaxQuestionCount)
+            {
+                MessageBox.Show(this, $"Chọn tối đa {AiQuestionGeneratorService.MaxQuestionCount} câu hỏi mỗi lần.",
                     "Số lượng câu hỏi", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }

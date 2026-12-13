@@ -398,7 +398,7 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
 
                 string imagePath = attachment.Url;
                 string imageName = string.IsNullOrWhiteSpace(attachment.Name) ? "Ảnh chat" : attachment.Name;
-                picture.Click += (_, _) => OpenImagePreview(imagePath, imageName);
+                picture.Click += (_, _) => _ = OpenImagePreviewAsync(imagePath, imageName);
                 grid.Controls.Add(picture);
                 _ = LoadThumbnailIntoAsync(picture, imagePath, new Size(thumbSize, thumbSize), isGroupAttachment: true);
             }
@@ -496,10 +496,10 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
 
         private void OpenImagePreview()
         {
-            OpenImagePreview(_message.FileUrl, string.IsNullOrWhiteSpace(_message.FileName) ? "Ảnh chat" : _message.FileName);
+            _ = OpenImagePreviewAsync(_message.FileUrl, string.IsNullOrWhiteSpace(_message.FileName) ? "Ảnh chat" : _message.FileName);
         }
 
-        private void OpenImagePreview(string imagePath, string title)
+        private async Task OpenImagePreviewAsync(string imagePath, string title)
         {
             if (string.IsNullOrWhiteSpace(imagePath))
             {
@@ -523,10 +523,10 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
                     {
                         Directory.CreateDirectory(cacheDir);
                         using var httpClient = new System.Net.Http.HttpClient();
-                        byte[] webContent = httpClient.GetByteArrayAsync(imagePath).GetAwaiter().GetResult();
+                        byte[] webContent = await httpClient.GetByteArrayAsync(imagePath);
                         if (webContent != null && webContent.Length > 0)
                         {
-                            File.WriteAllBytes(resolvedPath, webContent);
+                            await File.WriteAllBytesAsync(resolvedPath, webContent);
                         }
                     }
                 }
@@ -551,7 +551,7 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
                 try
                 {
                     var dbContext = new Backend.Data.CourseGuardDbContext("");
-                    byte[]? content = dbContext.GetChatFileContentAsync(_message.CourseId, _message.Id).GetAwaiter().GetResult();
+                    byte[]? content = await dbContext.GetChatFileContentAsync(_message.CourseId, _message.Id);
                     if (content != null && content.Length > 0)
                     {
                         string? dir = Path.GetDirectoryName(resolvedPath);
@@ -559,11 +559,13 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
                         {
                             Directory.CreateDirectory(dir);
                         }
-                        File.WriteAllBytes(resolvedPath, content);
+                        await File.WriteAllBytesAsync(resolvedPath, content);
                     }
                 }
                 catch { }
             }
+
+            if (IsDisposed) return;
 
             if (!File.Exists(resolvedPath))
             {

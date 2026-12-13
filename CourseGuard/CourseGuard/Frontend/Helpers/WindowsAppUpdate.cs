@@ -46,7 +46,7 @@ internal static class WindowsAppUpdate
             }
 
             using var check = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-            Release? release = CheckAsync(current, check.Token).GetAwaiter().GetResult();
+            Release? release = Task.Run(() => CheckAsync(current, check.Token)).GetAwaiter().GetResult();
             if (release is null || MessageBox.Show(
                     $"Đã có CourseGuard {release.Version}. Tải và mở bản mới ngay?",
                     "Cập nhật CourseGuard", MessageBoxButtons.YesNo, MessageBoxIcon.Information,

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Data;
 using System.Threading;
 using System.Threading.Tasks;
@@ -17,6 +18,45 @@ namespace CourseGuard.Backend.Data
     public class CourseGuardDbContext : IDeadlineReminderStore
     {
         private readonly string _connectionString;
+        private static readonly ConcurrentDictionary<string, byte> _ensuredSchemas = new(StringComparer.Ordinal);
+        private static readonly ConcurrentDictionary<string, SemaphoreSlim> _schemaLocks = new(StringComparer.Ordinal);
+
+        private static void RunSchemaOnce(string key, Action ensureAction)
+        {
+            if (_ensuredSchemas.ContainsKey(key)) return;
+            var gate = _schemaLocks.GetOrAdd(key, _ => new SemaphoreSlim(1, 1));
+            gate.Wait();
+            try
+            {
+                if (_ensuredSchemas.ContainsKey(key)) return;
+                ensureAction();
+                _ensuredSchemas.TryAdd(key, 0);
+            }
+            finally
+            {
+                gate.Release();
+            }
+        }
+
+        private static async Task RunSchemaOnceAsync(string key, Func<Task> ensureAction)
+        {
+            if (_ensuredSchemas.ContainsKey(key)) return;
+            var gate = _schemaLocks.GetOrAdd(key, _ => new SemaphoreSlim(1, 1));
+            await gate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                if (_ensuredSchemas.ContainsKey(key)) return;
+                await ensureAction().ConfigureAwait(false);
+                _ensuredSchemas.TryAdd(key, 0);
+            }
+            finally
+            {
+                gate.Release();
+            }
+        }
+
+        private static T RunApiSync<T>(Func<Task<T>> work) =>
+            Task.Run(work).GetAwaiter().GetResult();
 
         public CourseGuardDbContext(string connectionString)
         {
@@ -47,51 +87,55 @@ namespace CourseGuard.Backend.Data
 
         private static void EnsureUserSecuritySchema(NpgsqlConnection connection)
         {
-            const string sql = @"
-                ALTER TABLE users
-                    ADD COLUMN IF NOT EXISTS temp_password_expires_at TIMESTAMP,
-                    ADD COLUMN IF NOT EXISTS failed_attempts INT DEFAULT 0,
-                    ADD COLUMN IF NOT EXISTS lockout_until TIMESTAMP,
-                    ADD COLUMN IF NOT EXISTS mfa_otp VARCHAR(10),
-                    ADD COLUMN IF NOT EXISTS mfa_otp_expires_at TIMESTAMP;
+            RunSchemaOnce("EnsureUserSecuritySchema", () => {
+                const string sql = @"
+                    ALTER TABLE users
+                        ADD COLUMN IF NOT EXISTS temp_password_expires_at TIMESTAMP,
+                        ADD COLUMN IF NOT EXISTS failed_attempts INT DEFAULT 0,
+                        ADD COLUMN IF NOT EXISTS lockout_until TIMESTAMP,
+                        ADD COLUMN IF NOT EXISTS mfa_otp VARCHAR(10),
+                        ADD COLUMN IF NOT EXISTS mfa_otp_expires_at TIMESTAMP;
 
-                CREATE INDEX IF NOT EXISTS idx_users_temp_password_expires_at
-                    ON users (temp_password_expires_at)
-                    WHERE temp_password_expires_at IS NOT NULL;";
+                    CREATE INDEX IF NOT EXISTS idx_users_temp_password_expires_at
+                        ON users (temp_password_expires_at)
+                        WHERE temp_password_expires_at IS NOT NULL;";
 
-            using var command = new NpgsqlCommand(sql, connection);
-            command.ExecuteNonQuery();
+                using var command = new NpgsqlCommand(sql, connection);
+                command.ExecuteNonQuery();
 
-            EnsureStudentProfileSchema(connection);
-            EnsureTeacherProfileSchema(connection);
+                EnsureStudentProfileSchema(connection);
+                EnsureTeacherProfileSchema(connection);
+            });
         }
 
         private static void EnsureTeacherProfileSchema(NpgsqlConnection connection)
         {
-            const string sql = @"
-                CREATE TABLE IF NOT EXISTS teacher_profiles (
-                    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-                    teacher_code VARCHAR(32) UNIQUE NOT NULL,
-                    phone TEXT,
-                    gender TEXT,
-                    birth_date DATE,
-                    address TEXT,
-                    major TEXT,
-                    degrees TEXT,
-                    bio TEXT,
-                    avatar_path TEXT,
-                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-                );
+            RunSchemaOnce("EnsureTeacherProfileSchema", () => {
+                const string sql = @"
+                    CREATE TABLE IF NOT EXISTS teacher_profiles (
+                        user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                        teacher_code VARCHAR(32) UNIQUE NOT NULL,
+                        phone TEXT,
+                        gender TEXT,
+                        birth_date DATE,
+                        address TEXT,
+                        major TEXT,
+                        degrees TEXT,
+                        bio TEXT,
+                        avatar_path TEXT,
+                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    );
 
-                INSERT INTO teacher_profiles (user_id, teacher_code)
-                SELECT u.id, 'GV' || LPAD(u.id::text, 5, '0')
-                FROM users u
-                JOIN roles r ON r.id = u.role_id
-                WHERE UPPER(r.name) = 'TEACHER'
-                ON CONFLICT (user_id) DO NOTHING;";
+                    INSERT INTO teacher_profiles (user_id, teacher_code)
+                    SELECT u.id, 'GV' || LPAD(u.id::text, 5, '0')
+                    FROM users u
+                    JOIN roles r ON r.id = u.role_id
+                    WHERE UPPER(r.name) = 'TEACHER'
+                    ON CONFLICT (user_id) DO NOTHING;";
 
-            using var command = new NpgsqlCommand(sql, connection);
-            command.ExecuteNonQuery();
+                using var command = new NpgsqlCommand(sql, connection);
+                command.ExecuteNonQuery();
+            });
         }
 
         private static UserModel ReadUser(NpgsqlDataReader reader, int tempPasswordExpiresAtIndex, int? avatarPathIndex = null)
@@ -124,52 +168,54 @@ namespace CourseGuard.Backend.Data
 
         public void EnsureCourseWorkflowSchema()
         {
-            using var connection = CreateConnection();
-            connection.Open();
-            using var command = new NpgsqlCommand(@"
-                ALTER TABLE courses
-                    ADD COLUMN IF NOT EXISTS rejection_reason TEXT,
-                    ADD COLUMN IF NOT EXISTS teaching_days VARCHAR(255),
-                    ADD COLUMN IF NOT EXISTS session_start_time TIME,
-                    ADD COLUMN IF NOT EXISTS session_end_time TIME,
-                    ADD COLUMN IF NOT EXISTS frequency VARCHAR(50) DEFAULT 'Weekly',
-                    ADD COLUMN IF NOT EXISTS meeting_link VARCHAR(500);
+            RunSchemaOnce("EnsureCourseWorkflowSchema", () => {
+                using var connection = CreateConnection();
+                connection.Open();
+                using var command = new NpgsqlCommand(@"
+                    ALTER TABLE courses
+                        ADD COLUMN IF NOT EXISTS rejection_reason TEXT,
+                        ADD COLUMN IF NOT EXISTS teaching_days VARCHAR(255),
+                        ADD COLUMN IF NOT EXISTS session_start_time TIME,
+                        ADD COLUMN IF NOT EXISTS session_end_time TIME,
+                        ADD COLUMN IF NOT EXISTS frequency VARCHAR(50) DEFAULT 'Weekly',
+                        ADD COLUMN IF NOT EXISTS meeting_link VARCHAR(500);
 
-                ALTER TABLE notifications
-                    ADD COLUMN IF NOT EXISTS category VARCHAR(32) NOT NULL DEFAULT 'SystemAdmin',
-                    ADD COLUMN IF NOT EXISTS notification_type VARCHAR(32) NOT NULL DEFAULT 'Informational',
-                    ADD COLUMN IF NOT EXISTS source_type VARCHAR(64),
-                    ADD COLUMN IF NOT EXISTS source_id INT;
+                    ALTER TABLE notifications
+                        ADD COLUMN IF NOT EXISTS category VARCHAR(32) NOT NULL DEFAULT 'SystemAdmin',
+                        ADD COLUMN IF NOT EXISTS notification_type VARCHAR(32) NOT NULL DEFAULT 'Informational',
+                        ADD COLUMN IF NOT EXISTS source_type VARCHAR(64),
+                        ADD COLUMN IF NOT EXISTS source_id INT;
 
-                -- Drop and recreate constraints to support clean user deletion
-                ALTER TABLE COURSES DROP CONSTRAINT IF EXISTS courses_teacher_id_fkey;
-                ALTER TABLE COURSES ADD CONSTRAINT courses_teacher_id_fkey FOREIGN KEY (teacher_id) REFERENCES USERS(id) ON DELETE CASCADE;
+                    -- Drop and recreate constraints to support clean user deletion
+                    ALTER TABLE COURSES DROP CONSTRAINT IF EXISTS courses_teacher_id_fkey;
+                    ALTER TABLE COURSES ADD CONSTRAINT courses_teacher_id_fkey FOREIGN KEY (teacher_id) REFERENCES USERS(id) ON DELETE CASCADE;
 
-                ALTER TABLE ENROLLMENTS DROP CONSTRAINT IF EXISTS enrollments_student_id_fkey;
-                ALTER TABLE ENROLLMENTS ADD CONSTRAINT enrollments_student_id_fkey FOREIGN KEY (student_id) REFERENCES USERS(id) ON DELETE CASCADE;
+                    ALTER TABLE ENROLLMENTS DROP CONSTRAINT IF EXISTS enrollments_student_id_fkey;
+                    ALTER TABLE ENROLLMENTS ADD CONSTRAINT enrollments_student_id_fkey FOREIGN KEY (student_id) REFERENCES USERS(id) ON DELETE CASCADE;
 
-                ALTER TABLE EXAMS DROP CONSTRAINT IF EXISTS exams_created_by_fkey;
-                ALTER TABLE EXAMS ADD CONSTRAINT exams_created_by_fkey FOREIGN KEY (created_by) REFERENCES USERS(id) ON DELETE SET NULL;
+                    ALTER TABLE EXAMS DROP CONSTRAINT IF EXISTS exams_created_by_fkey;
+                    ALTER TABLE EXAMS ADD CONSTRAINT exams_created_by_fkey FOREIGN KEY (created_by) REFERENCES USERS(id) ON DELETE SET NULL;
 
-                ALTER TABLE EXAM_ATTEMPTS DROP CONSTRAINT IF EXISTS exam_attempts_student_id_fkey;
-                ALTER TABLE EXAM_ATTEMPTS ADD CONSTRAINT exam_attempts_student_id_fkey FOREIGN KEY (student_id) REFERENCES USERS(id) ON DELETE CASCADE;
+                    ALTER TABLE EXAM_ATTEMPTS DROP CONSTRAINT IF EXISTS exam_attempts_student_id_fkey;
+                    ALTER TABLE EXAM_ATTEMPTS ADD CONSTRAINT exam_attempts_student_id_fkey FOREIGN KEY (student_id) REFERENCES USERS(id) ON DELETE CASCADE;
 
-                ALTER TABLE ONLINE_SESSIONS DROP CONSTRAINT IF EXISTS online_sessions_created_by_fkey;
-                ALTER TABLE ONLINE_SESSIONS ADD CONSTRAINT online_sessions_created_by_fkey FOREIGN KEY (created_by) REFERENCES USERS(id) ON DELETE SET NULL;
+                    ALTER TABLE ONLINE_SESSIONS DROP CONSTRAINT IF EXISTS online_sessions_created_by_fkey;
+                    ALTER TABLE ONLINE_SESSIONS ADD CONSTRAINT online_sessions_created_by_fkey FOREIGN KEY (created_by) REFERENCES USERS(id) ON DELETE SET NULL;
 
-                ALTER TABLE MATERIALS DROP CONSTRAINT IF EXISTS materials_uploaded_by_fkey;
-                ALTER TABLE MATERIALS ADD CONSTRAINT materials_uploaded_by_fkey FOREIGN KEY (uploaded_by) REFERENCES USERS(id) ON DELETE CASCADE;
+                    ALTER TABLE MATERIALS DROP CONSTRAINT IF EXISTS materials_uploaded_by_fkey;
+                    ALTER TABLE MATERIALS ADD CONSTRAINT materials_uploaded_by_fkey FOREIGN KEY (uploaded_by) REFERENCES USERS(id) ON DELETE CASCADE;
 
-                ALTER TABLE MESSAGES ALTER COLUMN sender_id DROP NOT NULL;
-                ALTER TABLE MESSAGES DROP CONSTRAINT IF EXISTS messages_sender_id_fkey;
-                ALTER TABLE MESSAGES ADD CONSTRAINT messages_sender_id_fkey FOREIGN KEY (sender_id) REFERENCES USERS(id) ON DELETE SET NULL;
+                    ALTER TABLE MESSAGES ALTER COLUMN sender_id DROP NOT NULL;
+                    ALTER TABLE MESSAGES DROP CONSTRAINT IF EXISTS messages_sender_id_fkey;
+                    ALTER TABLE MESSAGES ADD CONSTRAINT messages_sender_id_fkey FOREIGN KEY (sender_id) REFERENCES USERS(id) ON DELETE SET NULL;
 
-                ALTER TABLE AUDIT_LOGS DROP CONSTRAINT IF EXISTS audit_logs_user_id_fkey;
-                ALTER TABLE AUDIT_LOGS ADD CONSTRAINT audit_logs_user_id_fkey FOREIGN KEY (user_id) REFERENCES USERS(id) ON DELETE SET NULL;
+                    ALTER TABLE AUDIT_LOGS DROP CONSTRAINT IF EXISTS audit_logs_user_id_fkey;
+                    ALTER TABLE AUDIT_LOGS ADD CONSTRAINT audit_logs_user_id_fkey FOREIGN KEY (user_id) REFERENCES USERS(id) ON DELETE SET NULL;
 
-                ALTER TABLE VIOLATIONS DROP CONSTRAINT IF EXISTS violations_user_id_fkey;
-                ALTER TABLE VIOLATIONS ADD CONSTRAINT violations_user_id_fkey FOREIGN KEY (user_id) REFERENCES USERS(id) ON DELETE CASCADE;", connection);
-            command.ExecuteNonQuery();
+                    ALTER TABLE VIOLATIONS DROP CONSTRAINT IF EXISTS violations_user_id_fkey;
+                    ALTER TABLE VIOLATIONS ADD CONSTRAINT violations_user_id_fkey FOREIGN KEY (user_id) REFERENCES USERS(id) ON DELETE CASCADE;", connection);
+                command.ExecuteNonQuery();
+            });
         }
 
         // Updated direct query method to include all fields
@@ -420,27 +466,29 @@ namespace CourseGuard.Backend.Data
 
         private static void EnsureStudentProfileSchema(NpgsqlConnection connection)
         {
-            const string sql = @"
-                CREATE TABLE IF NOT EXISTS student_profiles (
-                    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-                    phone TEXT,
-                    address TEXT,
-                    major TEXT,
-                    gender TEXT,
-                    birth_date DATE,
-                    bio TEXT,
-                    avatar_path TEXT,
-                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-                );";
+            RunSchemaOnce("EnsureStudentProfileSchema", () => {
+                const string sql = @"
+                    CREATE TABLE IF NOT EXISTS student_profiles (
+                        user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                        phone TEXT,
+                        address TEXT,
+                        major TEXT,
+                        gender TEXT,
+                        birth_date DATE,
+                        bio TEXT,
+                        avatar_path TEXT,
+                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    );";
 
-            using var command = new NpgsqlCommand(sql, connection);
-            command.ExecuteNonQuery();
+                using var command = new NpgsqlCommand(sql, connection);
+                command.ExecuteNonQuery();
+            });
         }
 
         public StudentProfileModel? GetStudentProfile(int userId)
         {
 #if !COURSEGUARD_SERVER
-            if (ServerApiClient.Enabled) return ServerApiClient.PostAsync<StudentProfileModel?>("api/student/GetStudentProfile", new {  }).GetAwaiter().GetResult();
+            if (ServerApiClient.Enabled) return RunApiSync(() => ServerApiClient.PostAsync<StudentProfileModel?>("api/student/GetStudentProfile", new {  }));
 #endif
 
             using var connection = CreateConnection();
@@ -487,7 +535,7 @@ namespace CourseGuard.Backend.Data
         public bool UpsertStudentProfile(StudentProfileModel profile)
         {
 #if !COURSEGUARD_SERVER
-            if(ServerApiClient.Enabled)return ServerApiClient.PostAsync<bool>("api/student/profile",profile).GetAwaiter().GetResult();
+            if(ServerApiClient.Enabled)return RunApiSync(() => ServerApiClient.PostAsync<bool>("api/student/profile",profile));
 #endif
             using var connection = CreateConnection();
             connection.Open();
@@ -553,18 +601,20 @@ namespace CourseGuard.Backend.Data
 
         private static void EnsureStudentScoreSchema(NpgsqlConnection connection)
         {
-            const string createTable = @"
-                CREATE TABLE IF NOT EXISTS public.student_scores (
-                    id      BIGSERIAL PRIMARY KEY,
-                    mssv    TEXT   NOT NULL UNIQUE,
-                    ho_ten  TEXT   NOT NULL DEFAULT '',
-                    lop     TEXT   NOT NULL DEFAULT '',
-                    diem_gk FLOAT8 NOT NULL DEFAULT 0,
-                    diem_ck FLOAT8 NOT NULL DEFAULT 0
-                );";
+            RunSchemaOnce("EnsureStudentScoreSchema", () => {
+                const string createTable = @"
+                    CREATE TABLE IF NOT EXISTS public.student_scores (
+                        id      BIGSERIAL PRIMARY KEY,
+                        mssv    TEXT   NOT NULL UNIQUE,
+                        ho_ten  TEXT   NOT NULL DEFAULT '',
+                        lop     TEXT   NOT NULL DEFAULT '',
+                        diem_gk FLOAT8 NOT NULL DEFAULT 0,
+                        diem_ck FLOAT8 NOT NULL DEFAULT 0
+                    );";
 
-            using var command = new NpgsqlCommand(createTable, connection);
-            command.ExecuteNonQuery();
+                using var command = new NpgsqlCommand(createTable, connection);
+                command.ExecuteNonQuery();
+            });
         }
 
         private static bool TableExists(NpgsqlConnection connection, string tableName)
@@ -585,100 +635,102 @@ namespace CourseGuard.Backend.Data
 
         private static void EnsureQuestionBankMetadataSchema(NpgsqlConnection connection)
         {
-            if (TableExists(connection, "exams"))
-            {
-                using var examCommand = new NpgsqlCommand(@"
-                    ALTER TABLE exams
-                        ADD COLUMN IF NOT EXISTS max_violations INT NOT NULL DEFAULT 0;", connection);
-                examCommand.ExecuteNonQuery();
-            }
+            RunSchemaOnce("EnsureQuestionBankMetadataSchema", () => {
+                if (TableExists(connection, "exams"))
+                {
+                    using var examCommand = new NpgsqlCommand(@"
+                        ALTER TABLE exams
+                            ADD COLUMN IF NOT EXISTS max_violations INT NOT NULL DEFAULT 0;", connection);
+                    examCommand.ExecuteNonQuery();
+                }
 
-            if (TableExists(connection, "exam_questions"))
-            {
-                const string snapshotSql = @"
-                    ALTER TABLE exam_questions
-                        ADD COLUMN IF NOT EXISTS difficulty VARCHAR(10) NOT NULL DEFAULT 'MEDIUM',
-                        ADD COLUMN IF NOT EXISTS chapter VARCHAR(100),
-                        ADD COLUMN IF NOT EXISTS question_type VARCHAR(20) NOT NULL DEFAULT 'MULTIPLE_CHOICE';
+                if (TableExists(connection, "exam_questions"))
+                {
+                    const string snapshotSql = @"
+                        ALTER TABLE exam_questions
+                            ADD COLUMN IF NOT EXISTS difficulty VARCHAR(10) NOT NULL DEFAULT 'MEDIUM',
+                            ADD COLUMN IF NOT EXISTS chapter VARCHAR(100),
+                            ADD COLUMN IF NOT EXISTS question_type VARCHAR(20) NOT NULL DEFAULT 'MULTIPLE_CHOICE';
 
-                    DO $$
-                    BEGIN
-                        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_exam_questions_difficulty') THEN
-                            ALTER TABLE exam_questions
-                                ADD CONSTRAINT chk_exam_questions_difficulty
-                                CHECK (difficulty IN ('EASY', 'MEDIUM', 'HARD'));
-                        END IF;
+                        DO $$
+                        BEGIN
+                            IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_exam_questions_difficulty') THEN
+                                ALTER TABLE exam_questions
+                                    ADD CONSTRAINT chk_exam_questions_difficulty
+                                    CHECK (difficulty IN ('EASY', 'MEDIUM', 'HARD'));
+                            END IF;
 
-                        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_exam_questions_question_type') THEN
-                            ALTER TABLE exam_questions
-                                ADD CONSTRAINT chk_exam_questions_question_type
-                                CHECK (question_type IN ('MULTIPLE_CHOICE', 'TRUE_FALSE', 'FILL_BLANK'));
-                        END IF;
-                    END $$;
+                            IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_exam_questions_question_type') THEN
+                                ALTER TABLE exam_questions
+                                    ADD CONSTRAINT chk_exam_questions_question_type
+                                    CHECK (question_type IN ('MULTIPLE_CHOICE', 'TRUE_FALSE', 'FILL_BLANK'));
+                            END IF;
+                        END $$;
 
-                    CREATE INDEX IF NOT EXISTS idx_exam_questions_difficulty ON exam_questions(difficulty);
-                    CREATE INDEX IF NOT EXISTS idx_exam_questions_chapter ON exam_questions(chapter) WHERE chapter IS NOT NULL;";
+                        CREATE INDEX IF NOT EXISTS idx_exam_questions_difficulty ON exam_questions(difficulty);
+                        CREATE INDEX IF NOT EXISTS idx_exam_questions_chapter ON exam_questions(chapter) WHERE chapter IS NOT NULL;";
 
-                using var snapshotCommand = new NpgsqlCommand(snapshotSql, connection);
-                snapshotCommand.ExecuteNonQuery();
-            }
+                    using var snapshotCommand = new NpgsqlCommand(snapshotSql, connection);
+                    snapshotCommand.ExecuteNonQuery();
+                }
 
-            if (TableExists(connection, "questions"))
-            {
-                const string questionSql = @"
-                    ALTER TABLE questions
-                        ADD COLUMN IF NOT EXISTS difficulty VARCHAR(10) NOT NULL DEFAULT 'MEDIUM',
-                        ADD COLUMN IF NOT EXISTS chapter VARCHAR(100),
-                        ADD COLUMN IF NOT EXISTS question_type VARCHAR(20) NOT NULL DEFAULT 'MULTIPLE_CHOICE';
+                if (TableExists(connection, "questions"))
+                {
+                    const string questionSql = @"
+                        ALTER TABLE questions
+                            ADD COLUMN IF NOT EXISTS difficulty VARCHAR(10) NOT NULL DEFAULT 'MEDIUM',
+                            ADD COLUMN IF NOT EXISTS chapter VARCHAR(100),
+                            ADD COLUMN IF NOT EXISTS question_type VARCHAR(20) NOT NULL DEFAULT 'MULTIPLE_CHOICE';
 
-                    DO $$
-                    BEGIN
-                        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_questions_difficulty') THEN
-                            ALTER TABLE questions
-                                ADD CONSTRAINT chk_questions_difficulty
-                                CHECK (difficulty IN ('EASY', 'MEDIUM', 'HARD'));
-                        END IF;
+                        DO $$
+                        BEGIN
+                            IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_questions_difficulty') THEN
+                                ALTER TABLE questions
+                                    ADD CONSTRAINT chk_questions_difficulty
+                                    CHECK (difficulty IN ('EASY', 'MEDIUM', 'HARD'));
+                            END IF;
 
-                        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_questions_question_type') THEN
-                            ALTER TABLE questions
-                                ADD CONSTRAINT chk_questions_question_type
-                                CHECK (question_type IN ('MULTIPLE_CHOICE', 'TRUE_FALSE', 'FILL_BLANK'));
-                        END IF;
-                    END $$;
+                            IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_questions_question_type') THEN
+                                ALTER TABLE questions
+                                    ADD CONSTRAINT chk_questions_question_type
+                                    CHECK (question_type IN ('MULTIPLE_CHOICE', 'TRUE_FALSE', 'FILL_BLANK'));
+                            END IF;
+                        END $$;
 
-                    CREATE INDEX IF NOT EXISTS idx_questions_course_difficulty ON questions(course_id, difficulty);
-                    CREATE INDEX IF NOT EXISTS idx_questions_course_chapter ON questions(course_id, chapter) WHERE chapter IS NOT NULL;";
+                        CREATE INDEX IF NOT EXISTS idx_questions_course_difficulty ON questions(course_id, difficulty);
+                        CREATE INDEX IF NOT EXISTS idx_questions_course_chapter ON questions(course_id, chapter) WHERE chapter IS NOT NULL;";
 
-                using var questionCommand = new NpgsqlCommand(questionSql, connection);
-                questionCommand.ExecuteNonQuery();
-            }
+                    using var questionCommand = new NpgsqlCommand(questionSql, connection);
+                    questionCommand.ExecuteNonQuery();
+                }
 
-            if (TableExists(connection, "violations"))
-            {
-                const string violationSql = @"
-                    ALTER TABLE violations
-                        ADD COLUMN IF NOT EXISTS severity VARCHAR(10) NOT NULL DEFAULT 'MEDIUM',
-                        ADD COLUMN IF NOT EXISTS action_taken VARCHAR(50),
-                        ADD COLUMN IF NOT EXISTS image_url TEXT;
+                if (TableExists(connection, "violations"))
+                {
+                    const string violationSql = @"
+                        ALTER TABLE violations
+                            ADD COLUMN IF NOT EXISTS severity VARCHAR(10) NOT NULL DEFAULT 'MEDIUM',
+                            ADD COLUMN IF NOT EXISTS action_taken VARCHAR(50),
+                            ADD COLUMN IF NOT EXISTS image_url TEXT;
 
-                    DO $$
-                    BEGIN
-                        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_violations_severity') THEN
-                            ALTER TABLE violations
-                                ADD CONSTRAINT chk_violations_severity
-                                CHECK (severity IN ('LOW', 'MEDIUM', 'HIGH'));
-                        END IF;
-                    END $$;";
+                        DO $$
+                        BEGIN
+                            IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_violations_severity') THEN
+                                ALTER TABLE violations
+                                    ADD CONSTRAINT chk_violations_severity
+                                    CHECK (severity IN ('LOW', 'MEDIUM', 'HIGH'));
+                            END IF;
+                        END $$;";
 
-                using var violationCommand = new NpgsqlCommand(violationSql, connection);
-                violationCommand.ExecuteNonQuery();
-            }
+                    using var violationCommand = new NpgsqlCommand(violationSql, connection);
+                    violationCommand.ExecuteNonQuery();
+                }
+            });
         }
 
         public int CountActiveEnrollments(int studentId)
         {
 #if !COURSEGUARD_SERVER
-            if (ServerApiClient.Enabled) return ServerApiClient.PostAsync<int>("api/student/CountActiveEnrollments", new {  }).GetAwaiter().GetResult();
+            if (ServerApiClient.Enabled) return RunApiSync(() => ServerApiClient.PostAsync<int>("api/student/CountActiveEnrollments", new {  }));
 #endif
 
             using var connection = CreateConnection();
@@ -695,10 +747,18 @@ namespace CourseGuard.Backend.Data
             return Convert.ToInt32(command.ExecuteScalar());
         }
 
+        public async Task<int> CountUnreadNotificationsAsync(int userId)
+        {
+#if !COURSEGUARD_SERVER
+            if (ServerApiClient.Enabled) return await ServerApiClient.GetAsync<int>("api/me/notifications/count").ConfigureAwait(false);
+#endif
+            return await Task.Run(() => CountUnreadNotifications(userId)).ConfigureAwait(false);
+        }
+
         public int CountUnreadNotifications(int userId)
         {
 #if !COURSEGUARD_SERVER
-            if (ServerApiClient.Enabled) return ServerApiClient.GetAsync<int>("api/me/notifications/count").GetAwaiter().GetResult();
+            if (ServerApiClient.Enabled) return RunApiSync(() => ServerApiClient.GetAsync<int>("api/me/notifications/count"));
 #endif
 
             using var connection = CreateConnection();
@@ -718,7 +778,7 @@ namespace CourseGuard.Backend.Data
         public int CountStudentScoreRecords(int userId)
         {
 #if !COURSEGUARD_SERVER
-            if (ServerApiClient.Enabled) return ServerApiClient.PostAsync<int>("api/student/CountStudentScoreRecords", new {  }).GetAwaiter().GetResult();
+            if (ServerApiClient.Enabled) return RunApiSync(() => ServerApiClient.PostAsync<int>("api/student/CountStudentScoreRecords", new {  }));
 #endif
 
             using var connection = CreateConnection();
@@ -738,7 +798,7 @@ namespace CourseGuard.Backend.Data
         public double? GetStudentAverageScore(int userId)
         {
 #if !COURSEGUARD_SERVER
-            if (ServerApiClient.Enabled) return ServerApiClient.PostAsync<double?>("api/student/GetStudentAverageScore", new {  }).GetAwaiter().GetResult();
+            if (ServerApiClient.Enabled) return RunApiSync(() => ServerApiClient.PostAsync<double?>("api/student/GetStudentAverageScore", new {  }));
 #endif
 
             using var connection = CreateConnection();
@@ -759,7 +819,7 @@ namespace CourseGuard.Backend.Data
         public double? GetStudentExamAverageScore(int studentId)
         {
 #if !COURSEGUARD_SERVER
-            if (ServerApiClient.Enabled) return ServerApiClient.PostAsync<double?>("api/student/GetStudentExamAverageScore", new {  }).GetAwaiter().GetResult();
+            if (ServerApiClient.Enabled) return RunApiSync(() => ServerApiClient.PostAsync<double?>("api/student/GetStudentExamAverageScore", new {  }));
 #endif
 
             using var connection = CreateConnection();
@@ -795,7 +855,7 @@ namespace CourseGuard.Backend.Data
         public int CountOpenExamsForStudent(int studentId)
         {
 #if !COURSEGUARD_SERVER
-            if (ServerApiClient.Enabled) return ServerApiClient.PostAsync<int>("api/student/CountOpenExamsForStudent", new {  }).GetAwaiter().GetResult();
+            if (ServerApiClient.Enabled) return RunApiSync(() => ServerApiClient.PostAsync<int>("api/student/CountOpenExamsForStudent", new {  }));
 #endif
 
             return CountStudentExamsByAvailability(studentId, openNowOnly: true);
@@ -804,7 +864,7 @@ namespace CourseGuard.Backend.Data
         public int CountAvailableExamsForStudent(int studentId)
         {
 #if !COURSEGUARD_SERVER
-            if (ServerApiClient.Enabled) return ServerApiClient.PostAsync<int>("api/student/CountAvailableExamsForStudent", new {  }).GetAwaiter().GetResult();
+            if (ServerApiClient.Enabled) return RunApiSync(() => ServerApiClient.PostAsync<int>("api/student/CountAvailableExamsForStudent", new {  }));
 #endif
 
             return CountStudentExamsByAvailability(studentId, openNowOnly: false);
@@ -813,7 +873,7 @@ namespace CourseGuard.Backend.Data
         public int CountCompletedExamsForStudent(int studentId)
         {
 #if !COURSEGUARD_SERVER
-            if (ServerApiClient.Enabled) return ServerApiClient.PostAsync<int>("api/student/CountCompletedExamsForStudent", new {  }).GetAwaiter().GetResult();
+            if (ServerApiClient.Enabled) return RunApiSync(() => ServerApiClient.PostAsync<int>("api/student/CountCompletedExamsForStudent", new {  }));
 #endif
 
             using var connection = CreateConnection();
@@ -848,7 +908,7 @@ namespace CourseGuard.Backend.Data
         public List<StudentExamListItemModel> GetAvailableExamsForStudent(int studentId, int limit = 100)
         {
 #if !COURSEGUARD_SERVER
-            if (ServerApiClient.Enabled) return ServerApiClient.PostAsync<List<StudentExamListItemModel>>("api/student/GetAvailableExamsForStudent", new { limit }).GetAwaiter().GetResult();
+            if (ServerApiClient.Enabled) return RunApiSync(() => ServerApiClient.PostAsync<List<StudentExamListItemModel>>("api/student/GetAvailableExamsForStudent", new { limit }));
 #endif
 
             var result = new List<StudentExamListItemModel>();
@@ -950,7 +1010,7 @@ namespace CourseGuard.Backend.Data
         public StudentExamTakingModel? StartOrResumeStudentExam(int studentId, int examId)
         {
 #if !COURSEGUARD_SERVER
-            if (ServerApiClient.Enabled) return ServerApiClient.PostAsync<StudentExamTakingModel?>("api/student/StartOrResumeStudentExam", new { examId }).GetAwaiter().GetResult();
+            if (ServerApiClient.Enabled) return RunApiSync(() => ServerApiClient.PostAsync<StudentExamTakingModel?>("api/student/StartOrResumeStudentExam", new { examId }));
 #endif
 
             using var connection = CreateConnection();
@@ -985,7 +1045,7 @@ namespace CourseGuard.Backend.Data
         public bool SaveStudentExamAnswer(int studentId, int attemptId, int examQuestionId, string selectedOption)
         {
 #if !COURSEGUARD_SERVER
-            if (ServerApiClient.Enabled) return ServerApiClient.PostAsync<bool>("api/student/SaveStudentExamAnswer", new { attemptId, examQuestionId, selectedOption }).GetAwaiter().GetResult();
+            if (ServerApiClient.Enabled) return RunApiSync(() => ServerApiClient.PostAsync<bool>("api/student/SaveStudentExamAnswer", new { attemptId, examQuestionId, selectedOption }));
 #endif
 
             string option = NormalizeOption(selectedOption);
@@ -1021,7 +1081,7 @@ namespace CourseGuard.Backend.Data
         public StudentExamSubmitResultModel SubmitStudentExamAttempt(int studentId, int attemptId)
         {
 #if !COURSEGUARD_SERVER
-            if (ServerApiClient.Enabled) return ServerApiClient.PostAsync<StudentExamSubmitResultModel>("api/student/SubmitStudentExamAttempt", new { attemptId }).GetAwaiter().GetResult();
+            if (ServerApiClient.Enabled) return RunApiSync(() => ServerApiClient.PostAsync<StudentExamSubmitResultModel>("api/student/SubmitStudentExamAttempt", new { attemptId }));
 #endif
 
             using var connection = CreateConnection();
@@ -1112,7 +1172,7 @@ namespace CourseGuard.Backend.Data
         public List<StudentResultCourseFilterModel> GetActiveResultCourseFiltersForStudent(int studentId)
         {
 #if !COURSEGUARD_SERVER
-            if (ServerApiClient.Enabled) return ServerApiClient.PostAsync<List<StudentResultCourseFilterModel>>("api/student/GetActiveResultCourseFiltersForStudent", new {  }).GetAwaiter().GetResult();
+            if (ServerApiClient.Enabled) return RunApiSync(() => ServerApiClient.PostAsync<List<StudentResultCourseFilterModel>>("api/student/GetActiveResultCourseFiltersForStudent", new {  }));
 #endif
 
             var result = new List<StudentResultCourseFilterModel>();
@@ -1144,7 +1204,7 @@ namespace CourseGuard.Backend.Data
         public List<StudentResultListItemModel> GetStudentResultItems(int studentId, int? courseId = null, string? examTitleKeyword = null, int limit = 100)
         {
 #if !COURSEGUARD_SERVER
-            if (ServerApiClient.Enabled) return ServerApiClient.PostAsync<List<StudentResultListItemModel>>("api/student/GetStudentResultItems", new { courseId, examTitleKeyword, limit }).GetAwaiter().GetResult();
+            if (ServerApiClient.Enabled) return RunApiSync(() => ServerApiClient.PostAsync<List<StudentResultListItemModel>>("api/student/GetStudentResultItems", new { courseId, examTitleKeyword, limit }));
 #endif
 
             var result = new List<StudentResultListItemModel>();
@@ -1270,7 +1330,7 @@ namespace CourseGuard.Backend.Data
         public bool HideStudentResult(int studentId, int attemptId)
         {
 #if !COURSEGUARD_SERVER
-            if (ServerApiClient.Enabled) return ServerApiClient.PostAsync<bool>("api/student/HideStudentResult", new { attemptId }).GetAwaiter().GetResult();
+            if (ServerApiClient.Enabled) return RunApiSync(() => ServerApiClient.PostAsync<bool>("api/student/HideStudentResult", new { attemptId }));
 #endif
 
             using var connection = CreateConnection();
@@ -1294,25 +1354,27 @@ namespace CourseGuard.Backend.Data
 
         private static void EnsureStudentHiddenResultsSchema(NpgsqlConnection connection)
         {
-            if (!TableExists(connection, "users") || !TableExists(connection, "exam_attempts"))
-                return;
+            RunSchemaOnce("EnsureStudentHiddenResultsSchema", () => {
+                if (!TableExists(connection, "users") || !TableExists(connection, "exam_attempts"))
+                    return;
 
-            using var command = new NpgsqlCommand(@"
-                CREATE TABLE IF NOT EXISTS student_hidden_results (
-                    student_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                    attempt_id INT NOT NULL REFERENCES exam_attempts(id) ON DELETE CASCADE,
-                    hidden_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    PRIMARY KEY (student_id, attempt_id)
-                );
+                using var command = new NpgsqlCommand(@"
+                    CREATE TABLE IF NOT EXISTS student_hidden_results (
+                        student_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        attempt_id INT NOT NULL REFERENCES exam_attempts(id) ON DELETE CASCADE,
+                        hidden_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                        PRIMARY KEY (student_id, attempt_id)
+                    );
 
-                CREATE INDEX IF NOT EXISTS idx_student_hidden_results_student ON student_hidden_results(student_id);", connection);
-            command.ExecuteNonQuery();
+                    CREATE INDEX IF NOT EXISTS idx_student_hidden_results_student ON student_hidden_results(student_id);", connection);
+                command.ExecuteNonQuery();
+            });
         }
 
         public StudentExamReviewModel? GetStudentExamReview(int studentId, int attemptId)
         {
 #if !COURSEGUARD_SERVER
-            if (ServerApiClient.Enabled) return ServerApiClient.PostAsync<StudentExamReviewModel?>("api/student/GetStudentExamReview", new { attemptId }).GetAwaiter().GetResult();
+            if (ServerApiClient.Enabled) return RunApiSync(() => ServerApiClient.PostAsync<StudentExamReviewModel?>("api/student/GetStudentExamReview", new { attemptId }));
 #endif
 
             using var connection = CreateConnection();
@@ -1393,7 +1455,7 @@ namespace CourseGuard.Backend.Data
         public List<StudentSearchResultModel> SearchStudentGlobal(int studentId, string keyword, int limitPerGroup = 5)
         {
 #if !COURSEGUARD_SERVER
-            if (ServerApiClient.Enabled) return ServerApiClient.PostAsync<List<StudentSearchResultModel>>("api/student/SearchStudentGlobal", new { keyword, limitPerGroup }).GetAwaiter().GetResult();
+            if (ServerApiClient.Enabled) return RunApiSync(() => ServerApiClient.PostAsync<List<StudentSearchResultModel>>("api/student/SearchStudentGlobal", new { keyword, limitPerGroup }));
 #endif
 
             var results = new List<StudentSearchResultModel>();
@@ -1637,23 +1699,25 @@ namespace CourseGuard.Backend.Data
 
         private static void EnsureStudentExamTakingSchema(NpgsqlConnection connection)
         {
-            if (!TableExists(connection, "exam_attempts") || !TableExists(connection, "exam_questions"))
-                return;
+            RunSchemaOnce("EnsureStudentExamTakingSchema", () => {
+                if (!TableExists(connection, "exam_attempts") || !TableExists(connection, "exam_questions"))
+                    return;
 
-            using var command = new NpgsqlCommand(@"
-                CREATE TABLE IF NOT EXISTS exam_attempt_answers (
-                    attempt_id INT NOT NULL REFERENCES exam_attempts(id) ON DELETE CASCADE,
-                    exam_question_id INT NOT NULL REFERENCES exam_questions(id) ON DELETE CASCADE,
-                    selected_option CHAR(1) NOT NULL,
-                    is_correct BOOLEAN,
-                    score NUMERIC(6,2) NOT NULL DEFAULT 0,
-                    answered_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    PRIMARY KEY (attempt_id, exam_question_id)
-                );
+                using var command = new NpgsqlCommand(@"
+                    CREATE TABLE IF NOT EXISTS exam_attempt_answers (
+                        attempt_id INT NOT NULL REFERENCES exam_attempts(id) ON DELETE CASCADE,
+                        exam_question_id INT NOT NULL REFERENCES exam_questions(id) ON DELETE CASCADE,
+                        selected_option CHAR(1) NOT NULL,
+                        is_correct BOOLEAN,
+                        score NUMERIC(6,2) NOT NULL DEFAULT 0,
+                        answered_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                        PRIMARY KEY (attempt_id, exam_question_id)
+                    );
 
-                CREATE INDEX IF NOT EXISTS idx_exam_attempt_answers_attempt ON exam_attempt_answers(attempt_id);
-                CREATE INDEX IF NOT EXISTS idx_exam_attempt_answers_question ON exam_attempt_answers(exam_question_id);", connection);
-            command.ExecuteNonQuery();
+                    CREATE INDEX IF NOT EXISTS idx_exam_attempt_answers_attempt ON exam_attempt_answers(attempt_id);
+                    CREATE INDEX IF NOT EXISTS idx_exam_attempt_answers_question ON exam_attempt_answers(exam_question_id);", connection);
+                command.ExecuteNonQuery();
+            });
         }
 
         private static int GetExistingInProgressAttempt(NpgsqlConnection connection, NpgsqlTransaction transaction, int studentId, int examId)
@@ -2326,7 +2390,7 @@ namespace CourseGuard.Backend.Data
         public UserModel? GetUserById(int userId)
         {
 #if !COURSEGUARD_SERVER
-            if(ServerApiClient.Enabled)return ServerApiClient.GetAsync<UserModel?>("api/me").GetAwaiter().GetResult();
+            if(ServerApiClient.Enabled)return RunApiSync(() => ServerApiClient.GetAsync<UserModel?>("api/me"));
 #endif
             using var connection = CreateConnection();
             connection.Open();
@@ -2596,7 +2660,7 @@ namespace CourseGuard.Backend.Data
         public HashSet<int> GetStudentEnrolledCourseIds(int studentId)
         {
 #if !COURSEGUARD_SERVER
-            if (ServerApiClient.Enabled) return ServerApiClient.PostAsync<HashSet<int>>("api/student/GetStudentEnrolledCourseIds", new {  }).GetAwaiter().GetResult();
+            if (ServerApiClient.Enabled) return RunApiSync(() => ServerApiClient.PostAsync<HashSet<int>>("api/student/GetStudentEnrolledCourseIds", new {  }));
 #endif
 
             var result = new HashSet<int>();
@@ -2630,7 +2694,7 @@ namespace CourseGuard.Backend.Data
         public List<EnrollmentModel> GetEnrollmentsByStudent(int studentId)
         {
 #if !COURSEGUARD_SERVER
-            if (ServerApiClient.Enabled) return ServerApiClient.PostAsync<List<EnrollmentModel>>("api/student/GetEnrollmentsByStudent", new {  }).GetAwaiter().GetResult();
+            if (ServerApiClient.Enabled) return RunApiSync(() => ServerApiClient.PostAsync<List<EnrollmentModel>>("api/student/GetEnrollmentsByStudent", new {  }));
 #endif
 
             var list = new List<EnrollmentModel>();
@@ -2675,7 +2739,7 @@ namespace CourseGuard.Backend.Data
         public List<StudentScheduleItemModel> GetStudentOnlineSessions(int studentId)
         {
 #if !COURSEGUARD_SERVER
-            if (ServerApiClient.Enabled) return ServerApiClient.PostAsync<List<StudentScheduleItemModel>>("api/student/GetStudentOnlineSessions", new {  }).GetAwaiter().GetResult();
+            if (ServerApiClient.Enabled) return RunApiSync(() => ServerApiClient.PostAsync<List<StudentScheduleItemModel>>("api/student/GetStudentOnlineSessions", new {  }));
 #endif
 
             var rows = new List<StudentScheduleItemModel>();
@@ -2825,7 +2889,7 @@ namespace CourseGuard.Backend.Data
         public List<CourseModel> GetAvailableCourses(int studentId)
         {
 #if !COURSEGUARD_SERVER
-            if (ServerApiClient.Enabled) return ServerApiClient.PostAsync<List<CourseModel>>("api/student/GetAvailableCourses", new {  }).GetAwaiter().GetResult();
+            if (ServerApiClient.Enabled) return RunApiSync(() => ServerApiClient.PostAsync<List<CourseModel>>("api/student/GetAvailableCourses", new {  }));
 #endif
 
             var courses = new List<CourseModel>();
@@ -3090,69 +3154,71 @@ namespace CourseGuard.Backend.Data
 
         private static void EnsureChatSchema(NpgsqlConnection connection)
         {
-            const string sql = @"
-                CREATE TABLE IF NOT EXISTS MESSAGES (
-                    ID SERIAL PRIMARY KEY,
-                    COURSE_ID INT NOT NULL,
-                    SENDER_ID INT NOT NULL,
-                    CONTENT TEXT,
-                    SENT_AT TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    FOREIGN KEY (COURSE_ID) REFERENCES COURSES(ID) ON DELETE CASCADE,
-                    FOREIGN KEY (SENDER_ID) REFERENCES USERS(ID)
-                );
-                ALTER TABLE MESSAGES ADD COLUMN IF NOT EXISTS MESSAGE_TYPE VARCHAR(20) NOT NULL DEFAULT 'TEXT';
-                ALTER TABLE MESSAGES ADD COLUMN IF NOT EXISTS FILE_URL TEXT;
-                ALTER TABLE MESSAGES ADD COLUMN IF NOT EXISTS FILE_NAME VARCHAR(255);
-                ALTER TABLE MESSAGES ADD COLUMN IF NOT EXISTS FILE_SIZE BIGINT;
-                ALTER TABLE MESSAGES ADD COLUMN IF NOT EXISTS MIME_TYPE VARCHAR(100);
-                ALTER TABLE MESSAGES ADD COLUMN IF NOT EXISTS FILE_CONTENT BYTEA;
-                ALTER TABLE MESSAGES ADD COLUMN IF NOT EXISTS REPLY_TO_ID INT NULL;
-                ALTER TABLE MESSAGES ADD COLUMN IF NOT EXISTS IS_DELETED BOOLEAN NOT NULL DEFAULT FALSE;
-                CREATE INDEX IF NOT EXISTS IDX_MESSAGES_COURSE_SENT_AT ON MESSAGES(COURSE_ID, SENT_AT DESC);
-                CREATE INDEX IF NOT EXISTS IDX_MESSAGES_SENDER_ID ON MESSAGES(SENDER_ID);
-                CREATE INDEX IF NOT EXISTS IDX_MESSAGES_COURSE_ID_ID ON MESSAGES(COURSE_ID, ID);
-                CREATE INDEX IF NOT EXISTS IDX_MESSAGES_COURSE_SENDER_ID ON MESSAGES(COURSE_ID, SENDER_ID, ID) WHERE IS_DELETED = FALSE;
-                CREATE TABLE IF NOT EXISTS CHAT_READS (
-                    USER_ID INT NOT NULL,
-                    COURSE_ID INT NOT NULL,
-                    LAST_READ_MESSAGE_ID INT NULL,
-                    UPDATED_AT TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    PRIMARY KEY (USER_ID, COURSE_ID),
-                    FOREIGN KEY (USER_ID) REFERENCES USERS(ID) ON DELETE CASCADE,
-                    FOREIGN KEY (COURSE_ID) REFERENCES COURSES(ID) ON DELETE CASCADE,
-                    FOREIGN KEY (LAST_READ_MESSAGE_ID) REFERENCES MESSAGES(ID) ON DELETE SET NULL
-                );";
+            RunSchemaOnce("EnsureChatSchema", () => {
+                const string sql = @"
+                    CREATE TABLE IF NOT EXISTS MESSAGES (
+                        ID SERIAL PRIMARY KEY,
+                        COURSE_ID INT NOT NULL,
+                        SENDER_ID INT NOT NULL,
+                        CONTENT TEXT,
+                        SENT_AT TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        FOREIGN KEY (COURSE_ID) REFERENCES COURSES(ID) ON DELETE CASCADE,
+                        FOREIGN KEY (SENDER_ID) REFERENCES USERS(ID)
+                    );
+                    ALTER TABLE MESSAGES ADD COLUMN IF NOT EXISTS MESSAGE_TYPE VARCHAR(20) NOT NULL DEFAULT 'TEXT';
+                    ALTER TABLE MESSAGES ADD COLUMN IF NOT EXISTS FILE_URL TEXT;
+                    ALTER TABLE MESSAGES ADD COLUMN IF NOT EXISTS FILE_NAME VARCHAR(255);
+                    ALTER TABLE MESSAGES ADD COLUMN IF NOT EXISTS FILE_SIZE BIGINT;
+                    ALTER TABLE MESSAGES ADD COLUMN IF NOT EXISTS MIME_TYPE VARCHAR(100);
+                    ALTER TABLE MESSAGES ADD COLUMN IF NOT EXISTS FILE_CONTENT BYTEA;
+                    ALTER TABLE MESSAGES ADD COLUMN IF NOT EXISTS REPLY_TO_ID INT NULL;
+                    ALTER TABLE MESSAGES ADD COLUMN IF NOT EXISTS IS_DELETED BOOLEAN NOT NULL DEFAULT FALSE;
+                    CREATE INDEX IF NOT EXISTS IDX_MESSAGES_COURSE_SENT_AT ON MESSAGES(COURSE_ID, SENT_AT DESC);
+                    CREATE INDEX IF NOT EXISTS IDX_MESSAGES_SENDER_ID ON MESSAGES(SENDER_ID);
+                    CREATE INDEX IF NOT EXISTS IDX_MESSAGES_COURSE_ID_ID ON MESSAGES(COURSE_ID, ID);
+                    CREATE INDEX IF NOT EXISTS IDX_MESSAGES_COURSE_SENDER_ID ON MESSAGES(COURSE_ID, SENDER_ID, ID) WHERE IS_DELETED = FALSE;
+                    CREATE TABLE IF NOT EXISTS CHAT_READS (
+                        USER_ID INT NOT NULL,
+                        COURSE_ID INT NOT NULL,
+                        LAST_READ_MESSAGE_ID INT NULL,
+                        UPDATED_AT TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                        PRIMARY KEY (USER_ID, COURSE_ID),
+                        FOREIGN KEY (USER_ID) REFERENCES USERS(ID) ON DELETE CASCADE,
+                        FOREIGN KEY (COURSE_ID) REFERENCES COURSES(ID) ON DELETE CASCADE,
+                        FOREIGN KEY (LAST_READ_MESSAGE_ID) REFERENCES MESSAGES(ID) ON DELETE SET NULL
+                    );";
 
-            using var cmd = new NpgsqlCommand(sql, connection);
-            cmd.ExecuteNonQuery();
+                using var cmd = new NpgsqlCommand(sql, connection);
+                cmd.ExecuteNonQuery();
 
-            try
-            {
-                const string publicationSql = @"
-                    DO $$
-                    BEGIN
-                        IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
-                            IF NOT EXISTS (
-                                SELECT 1 FROM pg_publication_tables 
-                                WHERE pubname = 'supabase_realtime' AND tablename = 'messages'
-                            ) THEN
-                                ALTER PUBLICATION supabase_realtime ADD TABLE messages;
+                try
+                {
+                    const string publicationSql = @"
+                        DO $$
+                        BEGIN
+                            IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
+                                IF NOT EXISTS (
+                                    SELECT 1 FROM pg_publication_tables 
+                                    WHERE pubname = 'supabase_realtime' AND tablename = 'messages'
+                                ) THEN
+                                    ALTER PUBLICATION supabase_realtime ADD TABLE messages;
+                                END IF;
                             END IF;
-                        END IF;
-                    END $$;";
-                using var pubCmd = new NpgsqlCommand(publicationSql, connection);
-                pubCmd.ExecuteNonQuery();
-            }
-            catch
-            {
-                // Bỏ qua lỗi phân quyền trong môi trường DB bị hạn chế
-            }
+                        END $$;";
+                    using var pubCmd = new NpgsqlCommand(publicationSql, connection);
+                    pubCmd.ExecuteNonQuery();
+                }
+                catch
+                {
+                    // Bỏ qua lỗi phân quyền trong môi trường DB bị hạn chế
+                }
+            });
         }
 
         public List<ChatCourseModel> GetChatCoursesForUser(int userId)
         {
 #if !COURSEGUARD_SERVER
-            if(ServerApiClient.Enabled)return ServerApiClient.GetAsync<List<ChatCourseModel>>("api/courses").GetAwaiter().GetResult();
+            if(ServerApiClient.Enabled)return RunApiSync(() => ServerApiClient.GetAsync<List<ChatCourseModel>>("api/courses"));
 #endif
             var result = new List<ChatCourseModel>();
             using var connection = CreateConnection();
@@ -4485,96 +4551,102 @@ namespace CourseGuard.Backend.Data
 
         private static void EnsurePollSchema(NpgsqlConnection connection)
         {
-            const string sql = @"
-                CREATE TABLE IF NOT EXISTS POLLS (
-                    ID SERIAL PRIMARY KEY,
-                    COURSE_ID INT NOT NULL REFERENCES COURSES(ID) ON DELETE CASCADE,
-                    MESSAGE_ID INT NOT NULL UNIQUE REFERENCES MESSAGES(ID) ON DELETE CASCADE,
-                    CREATED_BY INT NOT NULL REFERENCES USERS(ID) ON DELETE CASCADE,
-                    QUESTION TEXT NOT NULL,
-                    IS_CLOSED BOOLEAN NOT NULL DEFAULT FALSE,
-                    CREATED_AT TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    CLOSED_AT TIMESTAMP
-                );
+            RunSchemaOnce("EnsurePollSchema", () => {
+                const string sql = @"
+                    CREATE TABLE IF NOT EXISTS POLLS (
+                        ID SERIAL PRIMARY KEY,
+                        COURSE_ID INT NOT NULL REFERENCES COURSES(ID) ON DELETE CASCADE,
+                        MESSAGE_ID INT NOT NULL UNIQUE REFERENCES MESSAGES(ID) ON DELETE CASCADE,
+                        CREATED_BY INT NOT NULL REFERENCES USERS(ID) ON DELETE CASCADE,
+                        QUESTION TEXT NOT NULL,
+                        IS_CLOSED BOOLEAN NOT NULL DEFAULT FALSE,
+                        CREATED_AT TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        CLOSED_AT TIMESTAMP
+                    );
 
-                CREATE TABLE IF NOT EXISTS POLL_OPTIONS (
-                    ID SERIAL PRIMARY KEY,
-                    POLL_ID INT NOT NULL REFERENCES POLLS(ID) ON DELETE CASCADE,
-                    OPTION_TEXT TEXT NOT NULL,
-                    SORT_ORDER INT NOT NULL DEFAULT 0,
-                    CREATED_AT TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-                );
+                    CREATE TABLE IF NOT EXISTS POLL_OPTIONS (
+                        ID SERIAL PRIMARY KEY,
+                        POLL_ID INT NOT NULL REFERENCES POLLS(ID) ON DELETE CASCADE,
+                        OPTION_TEXT TEXT NOT NULL,
+                        SORT_ORDER INT NOT NULL DEFAULT 0,
+                        CREATED_AT TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    );
 
-                CREATE TABLE IF NOT EXISTS POLL_VOTES (
-                    POLL_ID INT NOT NULL REFERENCES POLLS(ID) ON DELETE CASCADE,
-                    USER_ID INT NOT NULL REFERENCES USERS(ID) ON DELETE CASCADE,
-                    OPTION_ID INT NOT NULL REFERENCES POLL_OPTIONS(ID) ON DELETE CASCADE,
-                    VOTED_AT TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    PRIMARY KEY (POLL_ID, USER_ID)
-                );
+                    CREATE TABLE IF NOT EXISTS POLL_VOTES (
+                        POLL_ID INT NOT NULL REFERENCES POLLS(ID) ON DELETE CASCADE,
+                        USER_ID INT NOT NULL REFERENCES USERS(ID) ON DELETE CASCADE,
+                        OPTION_ID INT NOT NULL REFERENCES POLL_OPTIONS(ID) ON DELETE CASCADE,
+                        VOTED_AT TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        PRIMARY KEY (POLL_ID, USER_ID)
+                    );
 
-                ALTER TABLE MESSAGES ADD COLUMN IF NOT EXISTS POLL_ID INT;
+                    ALTER TABLE MESSAGES ADD COLUMN IF NOT EXISTS POLL_ID INT;
 
-                DO $$
-                BEGIN
-                    IF NOT EXISTS (
-                        SELECT 1
-                        FROM information_schema.table_constraints
-                        WHERE LOWER(table_name) = 'messages'
-                          AND LOWER(constraint_name) = 'fk_messages_polls'
-                    ) THEN
-                        ALTER TABLE MESSAGES
-                        ADD CONSTRAINT FK_MESSAGES_POLLS
-                        FOREIGN KEY (POLL_ID) REFERENCES POLLS(ID) ON DELETE SET NULL;
-                    END IF;
-                END $$;
+                    DO $$
+                    BEGIN
+                        IF NOT EXISTS (
+                            SELECT 1
+                            FROM information_schema.table_constraints
+                            WHERE LOWER(table_name) = 'messages'
+                              AND LOWER(constraint_name) = 'fk_messages_polls'
+                        ) THEN
+                            ALTER TABLE MESSAGES
+                            ADD CONSTRAINT FK_MESSAGES_POLLS
+                            FOREIGN KEY (POLL_ID) REFERENCES POLLS(ID) ON DELETE SET NULL;
+                        END IF;
+                    END $$;
 
-                CREATE INDEX IF NOT EXISTS IDX_POLLS_COURSE_ID ON POLLS(COURSE_ID);
-                CREATE INDEX IF NOT EXISTS IDX_POLLS_MESSAGE_ID ON POLLS(MESSAGE_ID);
-                CREATE INDEX IF NOT EXISTS IDX_POLL_OPTIONS_POLL_ID ON POLL_OPTIONS(POLL_ID);
-                CREATE INDEX IF NOT EXISTS IDX_POLL_OPTIONS_SORT_ORDER ON POLL_OPTIONS(POLL_ID, SORT_ORDER, ID);
-                CREATE INDEX IF NOT EXISTS IDX_POLL_VOTES_POLL_ID ON POLL_VOTES(POLL_ID);
-                CREATE INDEX IF NOT EXISTS IDX_POLL_VOTES_OPTION_ID ON POLL_VOTES(OPTION_ID);
-                CREATE INDEX IF NOT EXISTS IDX_MESSAGES_POLL_ID ON MESSAGES(POLL_ID);
-                CREATE INDEX IF NOT EXISTS IDX_MESSAGES_POLL_BUMP_COOLDOWN
-                    ON MESSAGES(POLL_ID, MESSAGE_TYPE, SENT_AT DESC)
-                    WHERE MESSAGE_TYPE = 'POLL_BUMP';";
+                    CREATE INDEX IF NOT EXISTS IDX_POLLS_COURSE_ID ON POLLS(COURSE_ID);
+                    CREATE INDEX IF NOT EXISTS IDX_POLLS_MESSAGE_ID ON POLLS(MESSAGE_ID);
+                    CREATE INDEX IF NOT EXISTS IDX_POLL_OPTIONS_POLL_ID ON POLL_OPTIONS(POLL_ID);
+                    CREATE INDEX IF NOT EXISTS IDX_POLL_OPTIONS_SORT_ORDER ON POLL_OPTIONS(POLL_ID, SORT_ORDER, ID);
+                    CREATE INDEX IF NOT EXISTS IDX_POLL_VOTES_POLL_ID ON POLL_VOTES(POLL_ID);
+                    CREATE INDEX IF NOT EXISTS IDX_POLL_VOTES_OPTION_ID ON POLL_VOTES(OPTION_ID);
+                    CREATE INDEX IF NOT EXISTS IDX_MESSAGES_POLL_ID ON MESSAGES(POLL_ID);
+                    CREATE INDEX IF NOT EXISTS IDX_MESSAGES_POLL_BUMP_COOLDOWN
+                        ON MESSAGES(POLL_ID, MESSAGE_TYPE, SENT_AT DESC)
+                        WHERE MESSAGE_TYPE = 'POLL_BUMP';";
 
-            using var command = new NpgsqlCommand(sql, connection);
-            command.ExecuteNonQuery();
+                using var command = new NpgsqlCommand(sql, connection);
+                command.ExecuteNonQuery();
+            });
         }
 
         private static void EnsureAuditLogSchema(NpgsqlConnection connection)
         {
-            const string sql = @"
-                CREATE TABLE IF NOT EXISTS AUDIT_LOGS (
-                    ID SERIAL PRIMARY KEY,
-                    USER_ID INT NULL,
-                    ACTION VARCHAR(200),
-                    TARGET_TABLE VARCHAR(100),
-                    TARGET_ID INT NULL,
-                    CREATED_AT TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-                );
-                ALTER TABLE AUDIT_LOGS ADD COLUMN IF NOT EXISTS DETAILS TEXT;
-                ALTER TABLE AUDIT_LOGS ADD COLUMN IF NOT EXISTS IP_ADDRESS VARCHAR(50);";
+            RunSchemaOnce("EnsureAuditLogSchema", () => {
+                const string sql = @"
+                    CREATE TABLE IF NOT EXISTS AUDIT_LOGS (
+                        ID SERIAL PRIMARY KEY,
+                        USER_ID INT NULL,
+                        ACTION VARCHAR(200),
+                        TARGET_TABLE VARCHAR(100),
+                        TARGET_ID INT NULL,
+                        CREATED_AT TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    );
+                    ALTER TABLE AUDIT_LOGS ADD COLUMN IF NOT EXISTS DETAILS TEXT;
+                    ALTER TABLE AUDIT_LOGS ADD COLUMN IF NOT EXISTS IP_ADDRESS VARCHAR(50);";
 
-            using var cmd = new NpgsqlCommand(sql, connection);
-            cmd.ExecuteNonQuery();
+                using var cmd = new NpgsqlCommand(sql, connection);
+                cmd.ExecuteNonQuery();
+            });
         }
 
         private static void EnsureLoginDailyStatsSchema(NpgsqlConnection connection)
         {
-            const string sql = @"
-                CREATE TABLE IF NOT EXISTS LOGIN_DAILY_STATS (
-                    STAT_DATE DATE PRIMARY KEY,
-                    LOGIN_COUNT INT NOT NULL DEFAULT 0,
-                    UPDATED_AT TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-                );
-                CREATE INDEX IF NOT EXISTS IDX_LOGIN_DAILY_STATS_DATE
-                    ON LOGIN_DAILY_STATS (STAT_DATE DESC);";
+            RunSchemaOnce("EnsureLoginDailyStatsSchema", () => {
+                const string sql = @"
+                    CREATE TABLE IF NOT EXISTS LOGIN_DAILY_STATS (
+                        STAT_DATE DATE PRIMARY KEY,
+                        LOGIN_COUNT INT NOT NULL DEFAULT 0,
+                        UPDATED_AT TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    );
+                    CREATE INDEX IF NOT EXISTS IDX_LOGIN_DAILY_STATS_DATE
+                        ON LOGIN_DAILY_STATS (STAT_DATE DESC);";
 
-            using var cmd = new NpgsqlCommand(sql, connection);
-            cmd.ExecuteNonQuery();
+                using var cmd = new NpgsqlCommand(sql, connection);
+                cmd.ExecuteNonQuery();
+            });
         }
 
         private static void UpsertTodayLoginStats(NpgsqlConnection connection)
@@ -4645,7 +4717,7 @@ namespace CourseGuard.Backend.Data
         public AdminDashboardMetricsModel GetAdminDashboardMetrics()
         {
 #if !COURSEGUARD_SERVER
-            if (ServerApiClient.Enabled) return ServerApiClient.GetAsync<AdminDashboardMetricsModel>("api/admin/metrics").GetAwaiter().GetResult();
+            if (ServerApiClient.Enabled) return RunApiSync(() => ServerApiClient.GetAsync<AdminDashboardMetricsModel>("api/admin/metrics"));
 #endif
             using var connection = CreateConnection();
             connection.Open();
@@ -4670,7 +4742,7 @@ namespace CourseGuard.Backend.Data
         public List<RecentUserActivityModel> GetRecentUserActivities(int limit = 20)
         {
 #if !COURSEGUARD_SERVER
-            if (ServerApiClient.Enabled) return ServerApiClient.GetAsync<List<RecentUserActivityModel>>($"api/admin/activities?limit={limit}").GetAwaiter().GetResult();
+            if (ServerApiClient.Enabled) return RunApiSync(() => ServerApiClient.GetAsync<List<RecentUserActivityModel>>($"api/admin/activities?limit={limit}"));
 #endif
             var result = new List<RecentUserActivityModel>();
             using var connection = CreateConnection();
@@ -4716,7 +4788,7 @@ namespace CourseGuard.Backend.Data
         public List<RecentUserActivityModel> GetRecentUserActivitiesByUser(int userId, int limit = 10)
         {
 #if !COURSEGUARD_SERVER
-            if(ServerApiClient.Enabled)return ServerApiClient.GetAsync<List<RecentUserActivityModel>>($"api/me/activities?limit={limit}").GetAwaiter().GetResult();
+            if(ServerApiClient.Enabled)return RunApiSync(() => ServerApiClient.GetAsync<List<RecentUserActivityModel>>($"api/me/activities?limit={limit}"));
 #endif
             var result = new List<RecentUserActivityModel>();
             int safeLimit = limit <= 0 ? 10 : limit;
@@ -5152,30 +5224,32 @@ namespace CourseGuard.Backend.Data
 
         private static void EnsureDeadlineReminderSchema(NpgsqlConnection connection)
         {
-            const string sql = @"
-                CREATE TABLE IF NOT EXISTS deadline_reminders_sent (
-                    user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                    source_type VARCHAR(32) NOT NULL,
-                    source_id INT NOT NULL,
-                    remind_type VARCHAR(10) NOT NULL,
-                    sent_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    PRIMARY KEY (user_id, source_type, source_id, remind_type)
-                );
+            RunSchemaOnce("EnsureDeadlineReminderSchema", () => {
+                const string sql = @"
+                    CREATE TABLE IF NOT EXISTS deadline_reminders_sent (
+                        user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        source_type VARCHAR(32) NOT NULL,
+                        source_id INT NOT NULL,
+                        remind_type VARCHAR(10) NOT NULL,
+                        sent_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                        PRIMARY KEY (user_id, source_type, source_id, remind_type)
+                    );
 
-                CREATE INDEX IF NOT EXISTS idx_deadline_reminders_sent_at
-                    ON deadline_reminders_sent(sent_at);
+                    CREATE INDEX IF NOT EXISTS idx_deadline_reminders_sent_at
+                        ON deadline_reminders_sent(sent_at);
 
-                ALTER TABLE notifications
-                    ADD COLUMN IF NOT EXISTS category VARCHAR(32) NOT NULL DEFAULT 'SystemAdmin',
-                    ADD COLUMN IF NOT EXISTS notification_type VARCHAR(32) NOT NULL DEFAULT 'Informational',
-                    ADD COLUMN IF NOT EXISTS source_type VARCHAR(64),
-                    ADD COLUMN IF NOT EXISTS source_id INT;
+                    ALTER TABLE notifications
+                        ADD COLUMN IF NOT EXISTS category VARCHAR(32) NOT NULL DEFAULT 'SystemAdmin',
+                        ADD COLUMN IF NOT EXISTS notification_type VARCHAR(32) NOT NULL DEFAULT 'Informational',
+                        ADD COLUMN IF NOT EXISTS source_type VARCHAR(64),
+                        ADD COLUMN IF NOT EXISTS source_id INT;
 
-                DELETE FROM deadline_reminders_sent
-                WHERE sent_at < CURRENT_TIMESTAMP - INTERVAL '7 days';";
+                    DELETE FROM deadline_reminders_sent
+                    WHERE sent_at < CURRENT_TIMESTAMP - INTERVAL '7 days';";
 
-            using var command = new NpgsqlCommand(sql, connection);
-            command.ExecuteNonQuery();
+                using var command = new NpgsqlCommand(sql, connection);
+                command.ExecuteNonQuery();
+            });
         }
 
         public int CreateDeadlineReminderNotification(
@@ -5257,7 +5331,7 @@ namespace CourseGuard.Backend.Data
         public List<DeadlineReminderItem> GetUpcomingDeadlines(int userId, DateTime from, DateTime to)
         {
 #if !COURSEGUARD_SERVER
-            if(ServerApiClient.Enabled)return ServerApiClient.GetAsync<List<DeadlineReminderItem>>($"api/me/deadlines?from={Uri.EscapeDataString(from.ToString("O"))}&to={Uri.EscapeDataString(to.ToString("O"))}").GetAwaiter().GetResult();
+            if(ServerApiClient.Enabled)return RunApiSync(() => ServerApiClient.GetAsync<List<DeadlineReminderItem>>($"api/me/deadlines?from={Uri.EscapeDataString(from.ToString("O"))}&to={Uri.EscapeDataString(to.ToString("O"))}"));
 #endif
             var result = new List<DeadlineReminderItem>();
             using var connection = CreateConnection();
@@ -5639,44 +5713,46 @@ namespace CourseGuard.Backend.Data
 
         private async Task EnsureScheduleAttendanceSchemaAsync(NpgsqlConnection connection, CancellationToken cancellationToken = default)
         {
-            const string query = @"
-                ALTER TABLE online_sessions
-                    ADD COLUMN IF NOT EXISTS recurring_rule TEXT,
-                    ADD COLUMN IF NOT EXISTS is_opened BOOLEAN DEFAULT FALSE,
-                    ADD COLUMN IF NOT EXISTS meeting_link TEXT;
+            await RunSchemaOnceAsync("EnsureScheduleAttendanceSchemaAsync", async () => {
+                const string query = @"
+                    ALTER TABLE online_sessions
+                        ADD COLUMN IF NOT EXISTS recurring_rule TEXT,
+                        ADD COLUMN IF NOT EXISTS is_opened BOOLEAN DEFAULT FALSE,
+                        ADD COLUMN IF NOT EXISTS meeting_link TEXT;
 
-                CREATE TABLE IF NOT EXISTS quick_notes (
-                    id SERIAL PRIMARY KEY,
-                    user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                    session_id INT NOT NULL REFERENCES online_sessions(id) ON DELETE CASCADE,
-                    content TEXT,
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-                );
+                    CREATE TABLE IF NOT EXISTS quick_notes (
+                        id SERIAL PRIMARY KEY,
+                        user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        session_id INT NOT NULL REFERENCES online_sessions(id) ON DELETE CASCADE,
+                        content TEXT,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    );
 
-                CREATE TABLE IF NOT EXISTS attendance_logs (
-                    id SERIAL PRIMARY KEY,
-                    student_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                    session_id INT NOT NULL REFERENCES online_sessions(id) ON DELETE CASCADE,
-                    joined_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    left_at TIMESTAMP,
-                    duration_minutes INT DEFAULT 0,
-                    is_valid BOOLEAN DEFAULT FALSE,
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-                );
+                    CREATE TABLE IF NOT EXISTS attendance_logs (
+                        id SERIAL PRIMARY KEY,
+                        student_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        session_id INT NOT NULL REFERENCES online_sessions(id) ON DELETE CASCADE,
+                        joined_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                        left_at TIMESTAMP,
+                        duration_minutes INT DEFAULT 0,
+                        is_valid BOOLEAN DEFAULT FALSE,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    );
 
-                CREATE INDEX IF NOT EXISTS idx_quick_notes_user_session
-                    ON quick_notes(user_id, session_id);
-                CREATE INDEX IF NOT EXISTS idx_attendance_logs_session_student
-                    ON attendance_logs(session_id, student_id);
-                CREATE INDEX IF NOT EXISTS idx_attendance_logs_open_session_student
-                    ON attendance_logs(session_id, student_id)
-                    WHERE left_at IS NULL;
-                CREATE INDEX IF NOT EXISTS idx_online_sessions_opened
-                    ON online_sessions(is_opened);";
+                    CREATE INDEX IF NOT EXISTS idx_quick_notes_user_session
+                        ON quick_notes(user_id, session_id);
+                    CREATE INDEX IF NOT EXISTS idx_attendance_logs_session_student
+                        ON attendance_logs(session_id, student_id);
+                    CREATE INDEX IF NOT EXISTS idx_attendance_logs_open_session_student
+                        ON attendance_logs(session_id, student_id)
+                        WHERE left_at IS NULL;
+                    CREATE INDEX IF NOT EXISTS idx_online_sessions_opened
+                        ON online_sessions(is_opened);";
 
-            using var command = new NpgsqlCommand(query, connection);
-            await command.ExecuteNonQueryAsync(cancellationToken);
+                using var command = new NpgsqlCommand(query, connection);
+                await command.ExecuteNonQueryAsync(cancellationToken);
+            }).ConfigureAwait(false);
         }
 
         public async Task<int> LogAttendanceInAsync(int studentId, int sessionId, CancellationToken cancellationToken = default)
@@ -5772,7 +5848,7 @@ namespace CourseGuard.Backend.Data
         public List<Models.DeviceModel> GetActiveDevices()
         {
 #if !COURSEGUARD_SERVER
-            if(ServerApiClient.Enabled)return ServerApiClient.GetAsync<List<Models.DeviceModel>>("api/admin/devices").GetAwaiter().GetResult();
+            if(ServerApiClient.Enabled)return RunApiSync(() => ServerApiClient.GetAsync<List<Models.DeviceModel>>("api/admin/devices"));
 #endif
             var list = new List<Models.DeviceModel>();
             using var connection = CreateConnection();
@@ -5804,7 +5880,7 @@ namespace CourseGuard.Backend.Data
         public bool UpdateDeviceStatus(int deviceId, string status)
         {
 #if !COURSEGUARD_SERVER
-            if(ServerApiClient.Enabled)return ServerApiClient.PostAsync<bool>($"api/admin/devices/{deviceId}/status",new {status}).GetAwaiter().GetResult();
+            if(ServerApiClient.Enabled)return RunApiSync(() => ServerApiClient.PostAsync<bool>($"api/admin/devices/{deviceId}/status",new {status}));
 #endif
             using var connection = CreateConnection();
             connection.Open();
@@ -5818,7 +5894,7 @@ namespace CourseGuard.Backend.Data
         public bool DeleteDevice(int deviceId)
         {
 #if !COURSEGUARD_SERVER
-            if(ServerApiClient.Enabled)return ServerApiClient.PostAsync<bool>($"api/admin/devices/{deviceId}/delete",new {}).GetAwaiter().GetResult();
+            if(ServerApiClient.Enabled)return RunApiSync(() => ServerApiClient.PostAsync<bool>($"api/admin/devices/{deviceId}/delete",new {}));
 #endif
             using var connection = CreateConnection();
             connection.Open();

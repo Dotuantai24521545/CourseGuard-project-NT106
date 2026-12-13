@@ -115,11 +115,12 @@ namespace CourseGuard.Frontend.Forms.Teacher
                 UserName = _teacherName,
                 UseStudentTopbar = true,
                 QuickSearchPlaceholder = "Tìm khóa học, bài kiểm tra, học viên, tài liệu...",
-                OpenExamCount = ActivityDisplayHelper.SafeMetricCount(() => _teacherController.GetOpenExamsCount(_teacherId)),
+                OpenExamCount = 0,
                 IsOnline = true,
-                NotificationCount = ActivityDisplayHelper.SafeMetricCount(() => _dbContext.CountUnreadNotifications(_teacherId)),
-                NotificationPreviewItems = BuildNotificationPreviewItems()
+                NotificationCount = 0,
+                NotificationPreviewItems = Array.Empty<string>()
             };
+            _ = RefreshTopbarMetricsAsync();
             _topbar.ThemeToggled += (_, _) => _sidebar.Invalidate(true);
             _topbar.LogoutRequested += (_, _) => LogoutCurrentUser();
             _topbar.NavigationRequested += Topbar_NavigationRequested;
@@ -405,9 +406,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
                 return;
             }
 
-            _topbar.NotificationCount = ActivityDisplayHelper.SafeMetricCount(() => _dbContext.CountUnreadNotifications(_teacherId));
-            _topbar.NotificationPreviewItems = BuildNotificationPreviewItems();
-            _topbar.Invalidate();
+            _ = RefreshTopbarMetricsAsync();
         }
 
         private static string GetTeacherCourseToolPageName(string toolId)
@@ -954,9 +953,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
             _rightPanel.BackColor = AppColors.BgBase;
             _content.BackColor = AppColors.BgBase;
             _topbar.BackColor = AppColors.BgCard;
-            _topbar.OpenExamCount = ActivityDisplayHelper.SafeMetricCount(() => _teacherController.GetOpenExamsCount(_teacherId));
-            _topbar.NotificationCount = ActivityDisplayHelper.SafeMetricCount(() => _dbContext.CountUnreadNotifications(_teacherId));
-            _topbar.NotificationPreviewItems = BuildNotificationPreviewItems();
+            _ = RefreshTopbarMetricsAsync();
 
             if (!string.IsNullOrWhiteSpace(_currentCourseToolId) && _currentCourseContext != null)
             {
@@ -995,6 +992,36 @@ namespace CourseGuard.Frontend.Forms.Teacher
             Task.Run(() => authService.Logout(_teacherId, _currentUser?.Username ?? _teacherName, ipAddress));
             DialogResult = DialogResult.OK;
             Close();
+        }
+
+        private async Task RefreshTopbarMetricsAsync()
+        {
+            try
+            {
+                var openExamTask = Task.Run(() => ActivityDisplayHelper.SafeMetricCount(() => _teacherController.GetOpenExamsCount(_teacherId)));
+                var unreadTask = Task.Run(() => ActivityDisplayHelper.SafeMetricCount(() => _dbContext.CountUnreadNotifications(_teacherId)));
+                var previewTask = Task.Run(() => BuildNotificationPreviewItems().ToArray());
+
+                await Task.WhenAll(openExamTask, unreadTask, previewTask).ConfigureAwait(false);
+                if (IsDisposed || !IsHandleCreated) return;
+
+                int openExams = await openExamTask;
+                int unread = await unreadTask;
+                string[] previews = await previewTask;
+
+                BeginInvoke(new MethodInvoker(() =>
+                {
+                    if (IsDisposed || _topbar.IsDisposed) return;
+                    _topbar.OpenExamCount = openExams;
+                    _topbar.NotificationCount = unread;
+                    _topbar.NotificationPreviewItems = previews;
+                    _topbar.Invalidate();
+                }));
+            }
+            catch
+            {
+                // Ignore background metric refresh errors when form is closing.
+            }
         }
 
         private IEnumerable<string> BuildNotificationPreviewItems()

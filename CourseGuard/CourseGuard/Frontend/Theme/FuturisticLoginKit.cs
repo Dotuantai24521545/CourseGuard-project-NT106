@@ -58,12 +58,18 @@ namespace CourseGuard.Frontend.Theme
 
             LoadBackgroundImage();
 
-            _timer = new System.Windows.Forms.Timer { Interval = 16 };
+            _timer = new System.Windows.Forms.Timer { Interval = 33 };
             _timer.Tick += (_, _) =>
             {
-                _t += 0.012f;
+                if (!Visible) { _timer.Stop(); return; }
+                _t += 0.024f;
                 StepParticles();
                 Invalidate();
+            };
+            VisibleChanged += (_, _) =>
+            {
+                if (Visible && !IsDisposed) _timer.Start();
+                else _timer.Stop();
             };
             _timer.Start();
 
@@ -242,13 +248,19 @@ namespace CourseGuard.Frontend.Theme
             BackColor = Color.Transparent;
             Tag = "custom";
 
-            _timer = new System.Windows.Forms.Timer { Interval = 16 };
+            _timer = new System.Windows.Forms.Timer { Interval = 33 };
             _timer.Tick += (_, _) =>
             {
+                if (!Visible) { _timer.Stop(); return; }
                 float target = _isHover ? 1f : 0f;
-                _hover = _hover + (target - _hover) * 0.10f;
-                _sweep = (_sweep + 0.02f) % 1.2f;
+                _hover = _hover + (target - _hover) * 0.18f;
+                _sweep = (_sweep + 0.04f) % 1.2f;
                 Invalidate();
+            };
+            VisibleChanged += (_, _) =>
+            {
+                if (Visible && !IsDisposed) _timer.Start();
+                else _timer.Stop();
             };
             _timer.Start();
 
@@ -389,17 +401,25 @@ namespace CourseGuard.Frontend.Theme
             Cursor = Cursors.Hand;
             DoubleBuffered = true;
 
-            _timer = new System.Windows.Forms.Timer { Interval = 16 };
+            _timer = new System.Windows.Forms.Timer { Interval = 33 };
             _timer.Tick += (_, _) =>
             {
-                if (_ripple > 0) _ripple *= 0.86f;
+                if (!Visible || _ripple <= 0.01f)
+                {
+                    _ripple = 0f;
+                    _timer.Stop();
+                }
+                else
+                {
+                    _ripple *= 0.78f;
+                }
                 Invalidate();
             };
-            _timer.Start();
+            VisibleChanged += (_, _) => { if (!Visible) _timer.Stop(); };
 
             MouseEnter += (_, _) => { _hover = true; Invalidate(); };
             MouseLeave += (_, _) => { _hover = false; Invalidate(); };
-            MouseDown += (_, e) => { _lastClick = e.Location; _ripple = 1f; Invalidate(); };
+            MouseDown += (_, e) => { _lastClick = e.Location; _ripple = 1f; if (Visible && !IsDisposed) _timer.Start(); Invalidate(); };
         }
 
         protected override void Dispose(bool disposing)

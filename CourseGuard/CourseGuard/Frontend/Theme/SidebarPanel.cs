@@ -35,8 +35,8 @@ namespace CourseGuard.Frontend.Theme
 
         private const int ExpandedWidth = 200;
         private const int CollapsedWidth = 64;
-        private const int AnimationIntervalMs = 15;
-        private const double AnimationEase = 0.32d;
+        private const int AnimationIntervalMs = 30;
+        private const double AnimationEase = 0.48d;
 
         private int _targetWidth = ExpandedWidth;
         private readonly System.Windows.Forms.Timer _animTimer;
@@ -111,6 +111,15 @@ namespace CourseGuard.Frontend.Theme
 
         private void AnimTimer_Tick(object? sender, EventArgs e)
         {
+            if (!Visible)
+            {
+                Width = _targetWidth;
+                _animTimer.Stop();
+                _isAnimating = false;
+                _isCollapsed = Width <= CollapsedWidth;
+                _showLabels = !_isCollapsed;
+                return;
+            }
             int diff = _targetWidth - Width;
             if (Math.Abs(diff) <= 1)
             {

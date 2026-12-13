@@ -60,19 +60,29 @@ namespace CourseGuard.Frontend.Forms.Teacher
                 return;
 
             _cleanedUp = true;
-            if (_ws != null && _ws.State == WebSocketState.Open)
+            var ws = _ws;
+            _ws = null;
+            if (ws != null && ws.State == WebSocketState.Open)
             {
-                try
+                string revertRateCommand = $"{_studentId}:3000";
+                _ = Task.Run(async () =>
                 {
-                    using var revertCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
-                    string revertRateCommand = $"{_studentId}:3000";
-                    byte[] cmdBytes = System.Text.Encoding.UTF8.GetBytes(revertRateCommand);
-                    _ws.SendAsync(new ArraySegment<byte>(cmdBytes), WebSocketMessageType.Text, true, revertCts.Token).GetAwaiter().GetResult();
-                }
-                catch
-                {
-                    // Bỏ qua
-                }
+                    try
+                    {
+                        using var revertCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+                        byte[] cmdBytes = System.Text.Encoding.UTF8.GetBytes(revertRateCommand);
+                        await ws.SendAsync(new ArraySegment<byte>(cmdBytes), WebSocketMessageType.Text, true, revertCts.Token).ConfigureAwait(false);
+                    }
+                    catch { }
+                    finally
+                    {
+                        try { ws.Dispose(); } catch { }
+                    }
+                });
+            }
+            else
+            {
+                ws?.Dispose();
             }
 
             try
@@ -83,8 +93,6 @@ namespace CourseGuard.Frontend.Forms.Teacher
             {
             }
 
-            _ws?.Dispose();
-            _ws = null;
             _picture.Image?.Dispose();
             _picture.Image = null;
 
@@ -417,7 +425,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
             }
         }
 
-        private void DgvViolations_CellClick(object? sender, DataGridViewCellEventArgs e)
+        private async void DgvViolations_CellClick(object? sender, DataGridViewCellEventArgs e)
         {
             if (e.RowIndex >= 0 && e.RowIndex < _dgvViolations.Rows.Count
                 && _dgvViolations.Columns["ViewImage"] is DataGridViewColumn imageColumn
@@ -428,14 +436,18 @@ namespace CourseGuard.Frontend.Forms.Teacher
                 {
                     try
                     {
-                        if(url.StartsWith("api/monitor/evidence/",StringComparison.Ordinal))
+                        if (url.StartsWith("api/monitor/evidence/", StringComparison.Ordinal))
                         {
-                            var bytes=CourseGuard.Backend.Services.ServerApiClient.GetAsync<byte[]>(url).GetAwaiter().GetResult();
-                            using var imageStream=new MemoryStream(bytes);
-                            using var decoded=Image.FromStream(imageStream);
-                            using var viewer=new Form {Text="Ảnh vi phạm",Width=900,Height=650};
-                            using var preview=new PictureBox {Dock=DockStyle.Fill,SizeMode=PictureBoxSizeMode.Zoom,Image=new Bitmap(decoded)};
-                            viewer.Controls.Add(preview);viewer.ShowDialog(this);preview.Image?.Dispose();return;
+                            var bytes = await CourseGuard.Backend.Services.ServerApiClient.GetAsync<byte[]>(url);
+                            if (IsDisposed) return;
+                            using var imageStream = new MemoryStream(bytes);
+                            using var decoded = Image.FromStream(imageStream);
+                            using var viewer = new Form { Text = "Ảnh vi phạm", Width = 900, Height = 650 };
+                            using var preview = new PictureBox { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom, Image = new Bitmap(decoded) };
+                            viewer.Controls.Add(preview);
+                            viewer.ShowDialog(this);
+                            preview.Image?.Dispose();
+                            return;
                         }
                         System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
                         {
@@ -445,7 +457,8 @@ namespace CourseGuard.Frontend.Forms.Teacher
                     }
                     catch (Exception ex)
                     {
-                        MetaTheme.ShowModernDialog($"Không thể mở link ảnh: {ex.Message}", "Lỗi");
+                        if (!IsDisposed)
+                            MetaTheme.ShowModernDialog($"Không thể mở link ảnh: {ex.Message}", "Lỗi");
                     }
                 }
                 else

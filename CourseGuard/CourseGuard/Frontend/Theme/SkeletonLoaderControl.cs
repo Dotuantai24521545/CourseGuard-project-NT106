@@ -650,7 +650,7 @@ namespace CourseGuard.Frontend.Theme
             Dock = DockStyle.Fill;
             BackColor = GetSkeletonPageBackground();
 
-            _animationTimer = new System.Windows.Forms.Timer { Interval = 16 };
+            _animationTimer = new System.Windows.Forms.Timer { Interval = 33 };
             _animationTimer.Tick += AnimationTimer_Tick;
         }
 
@@ -697,8 +697,13 @@ namespace CourseGuard.Frontend.Theme
 
         private void AnimationTimer_Tick(object? sender, EventArgs e)
         {
+            if (!Visible)
+            {
+                Stop();
+                return;
+            }
             int shimmerWidth = GetShimmerWidth();
-            _shimmerX += Math.Max(10, Width / 80);
+            _shimmerX += Math.Max(18, Width / 40);
             if (_shimmerX > Width + shimmerWidth)
                 _shimmerX = -shimmerWidth;
             Invalidate();
