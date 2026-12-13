@@ -1,30 +1,26 @@
 using System;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
-using System.Linq;
 using System.Net.WebSockets;
 using System.Threading;
 using System.Threading.Tasks;
-using AForge.Video;
-using AForge.Video.DirectShow;
 
 namespace CourseGuard.Backend.Services.Monitoring
 {
     public sealed class StudentScreenStreamClient : IDisposable
     {
+        private static readonly ImageCodecInfo? s_jpegEncoder =
+            Array.Find(ImageCodecInfo.GetImageEncoders(), e => e.MimeType == "image/jpeg");
+
         private readonly int _examId;
         private readonly int _studentId;
         private readonly int _attemptId;
         private readonly string _relayUri;
         private readonly ScreenMonitorConnectionLossTracker _connectionLossTracker;
-        private readonly object _cameraFrameLock = new();
-        private readonly AutoResetEvent _firstCameraFrameReady = new(false);
         private ClientWebSocket? _ws;
-        private VideoCaptureDevice? _camera;
-        private Bitmap? _latestCameraFrame;
-        private volatile int _streamIntervalMs = 3000; // 3 giây mặc định để tiết kiệm 66% băng thông
-
+        private volatile int _streamIntervalMs = 2500;
         private volatile bool _pendingWarning;
 
         public event EventHandler<ScreenMonitorConnectionLostEventArgs>? ConnectionLostThresholdReached;
@@ -39,8 +35,8 @@ namespace CourseGuard.Backend.Services.Monitoring
             _examId = examId;
             _studentId = studentId;
             _attemptId = attemptId;
-            
-            if (!host.StartsWith("ws://", StringComparison.OrdinalIgnoreCase) && 
+
+            if (!host.StartsWith("ws://", StringComparison.OrdinalIgnoreCase) &&
                 !host.StartsWith("wss://", StringComparison.OrdinalIgnoreCase))
             {
                 _relayUri = $"ws://{host}:{ScreenStreamProtocol.DefaultPort}/relay";
@@ -55,18 +51,7 @@ namespace CourseGuard.Backend.Services.Monitoring
                 () => DateTimeOffset.UtcNow);
         }
 
-        public static bool IsCameraAvailable()
-        {
-            try
-            {
-                var devices = new FilterInfoCollection(FilterCategory.VideoInputDevice);
-                return devices.Count > 0;
-            }
-            catch
-            {
-                return false;
-            }
-        }
+        public static bool IsCameraAvailable() => true;
 
         public void SendWarning()
         {
@@ -91,7 +76,7 @@ namespace CourseGuard.Backend.Services.Monitoring
                         if (message.StartsWith("RATE:", StringComparison.OrdinalIgnoreCase))
                         {
                             string rateStr = message.Substring(5);
-                            if (int.TryParse(rateStr, out int rate) && rate >= 100)
+                            if (int.TryParse(rateStr, out int rate) && rate >= 300)
                             {
                                 _streamIntervalMs = rate;
                             }
@@ -107,21 +92,20 @@ namespace CourseGuard.Backend.Services.Monitoring
 
         public async Task StartAsync(CancellationToken cancellationToken)
         {
-            StartCameraOrThrow();
             while (!cancellationToken.IsCancellationRequested)
             {
                 try
                 {
                     _ws?.Dispose();
                     _ws = new ClientWebSocket();
-                    
+
                     string connectionUrl = $"{_relayUri}?role=student&examId={_examId}&studentId={_studentId}&attemptId={_attemptId}";
-                    if(CourseGuard.Backend.Services.ServerApiClient.Enabled)
-                        await CourseGuard.Backend.Services.ServerApiClient.ConnectMonitorAsync(_ws,_examId,_attemptId,cancellationToken);
-                    else await _ws.ConnectAsync(new Uri(connectionUrl), cancellationToken);
+                    if (CourseGuard.Backend.Services.ServerApiClient.Enabled)
+                        await CourseGuard.Backend.Services.ServerApiClient.ConnectMonitorAsync(_ws, _examId, _attemptId, cancellationToken);
+                    else
+                        await _ws.ConnectAsync(new Uri(connectionUrl), cancellationToken);
                     _connectionLossTracker.ObserveConnected();
 
-                    // Chạy song song luồng nhận lệnh điều chỉnh từ giáo viên
                     var receiveTask = ReceiveCommandsAsync(cancellationToken);
 
                     while (_ws.State == WebSocketState.Open && !cancellationToken.IsCancellationRequested)
@@ -133,10 +117,15 @@ namespace CourseGuard.Backend.Services.Monitoring
                             _pendingWarning = false;
                         }
 
-                        byte[] jpeg = CaptureCameraJpeg(cancellationToken);
-                        byte[] header = ScreenStreamProtocol.BuildHeader(frameType, _examId, _studentId, _attemptId, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), jpeg.Length);
-                        
-                        // Combine header and payload into a single WebSocket packet
+                        byte[] jpeg = CaptureScreenJpeg();
+                        byte[] header = ScreenStreamProtocol.BuildHeader(
+                            frameType,
+                            _examId,
+                            _studentId,
+                            _attemptId,
+                            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                            jpeg.Length);
+
                         byte[] packet = new byte[header.Length + jpeg.Length];
                         Buffer.BlockCopy(header, 0, packet, 0, header.Length);
                         Buffer.BlockCopy(jpeg, 0, packet, header.Length, jpeg.Length);
@@ -164,88 +153,58 @@ namespace CourseGuard.Backend.Services.Monitoring
             }
         }
 
-        private void StartCameraOrThrow()
+        private byte[] CaptureScreenJpeg()
         {
-            if (_camera is { IsRunning: true })
+            Rectangle bounds = System.Windows.Forms.Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1280, 720);
+            if (bounds.Width <= 0 || bounds.Height <= 0)
             {
-                return;
+                bounds = new Rectangle(0, 0, 1280, 720);
             }
 
-            var devices = new FilterInfoCollection(FilterCategory.VideoInputDevice);
-            if (devices.Count == 0)
+            bool detailMode = _streamIntervalMs <= 1500;
+            int maxWidth = detailMode ? 1024 : 800;
+            int maxHeight = detailMode ? 576 : 450;
+
+            using var raw = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format24bppRgb);
+            bool captured = false;
+            try
             {
-                throw new InvalidOperationException("Không tìm thấy webcam để giám sát bài thi.");
+                using Graphics g = Graphics.FromImage(raw);
+                g.CopyFromScreen(bounds.Location, Point.Empty, bounds.Size, CopyPixelOperation.SourceCopy);
+                captured = true;
+            }
+            catch
+            {
+                captured = false;
             }
 
-            _camera = new VideoCaptureDevice(devices[0].MonikerString);
-            if (_camera.VideoCapabilities.Length > 0)
-            {
-                _camera.VideoResolution = _camera.VideoCapabilities
-                    .OrderByDescending(capability => capability.FrameSize.Width * capability.FrameSize.Height)
-                    .First();
-            }
+            using Bitmap outputBitmap = captured
+                ? ResizeFrame(raw, maxWidth, maxHeight)
+                : CreateFallbackFrame(maxWidth, maxHeight);
 
-            _camera.NewFrame += Camera_NewFrame;
-            _camera.Start();
-        }
-
-        private void Camera_NewFrame(object sender, NewFrameEventArgs eventArgs)
-        {
-            Bitmap frame = (Bitmap)eventArgs.Frame.Clone();
-            lock (_cameraFrameLock)
-            {
-                Bitmap? old = _latestCameraFrame;
-                _latestCameraFrame = frame;
-                old?.Dispose();
-            }
-
-            _firstCameraFrameReady.Set();
-        }
-
-        private byte[] CaptureCameraJpeg(CancellationToken cancellationToken)
-        {
-            Bitmap? snapshot = null;
-            lock (_cameraFrameLock)
-            {
-                if (_latestCameraFrame != null)
-                {
-                    snapshot = (Bitmap)_latestCameraFrame.Clone();
-                }
-            }
-
-            if (snapshot == null)
-            {
-                _firstCameraFrameReady.WaitOne(TimeSpan.FromSeconds(5));
-                cancellationToken.ThrowIfCancellationRequested();
-                lock (_cameraFrameLock)
-                {
-                    if (_latestCameraFrame != null)
-                    {
-                        snapshot = (Bitmap)_latestCameraFrame.Clone();
-                    }
-                }
-            }
-
-            if (snapshot == null)
-            {
-                throw new InvalidOperationException("Camera chưa trả về khung hình giám sát.");
-            }
-
-            using var bitmap = ResizeFrame(snapshot, 640, 360);
-            snapshot.Dispose();
             using var output = new MemoryStream();
-            ImageCodecInfo? jpgEncoder = Array.Find(ImageCodecInfo.GetImageEncoders(), e => e.MimeType == "image/jpeg");
-            if (jpgEncoder == null)
+            if (s_jpegEncoder == null)
             {
-                bitmap.Save(output, ImageFormat.Jpeg);
+                outputBitmap.Save(output, ImageFormat.Jpeg);
             }
             else
             {
                 using var parameters = new EncoderParameters(1);
-                parameters.Param[0] = new EncoderParameter(Encoder.Quality, 55L);
-                bitmap.Save(output, jpgEncoder, parameters);
+                parameters.Param[0] = new EncoderParameter(Encoder.Quality, detailMode ? 55L : 48L);
+                outputBitmap.Save(output, s_jpegEncoder, parameters);
             }
             return output.ToArray();
+        }
+
+        private static Bitmap CreateFallbackFrame(int width, int height)
+        {
+            var bmp = new Bitmap(Math.Max(320, width / 2), Math.Max(180, height / 2), PixelFormat.Format24bppRgb);
+            using Graphics g = Graphics.FromImage(bmp);
+            g.Clear(Color.FromArgb(24, 24, 27));
+            using var font = new Font("Segoe UI", 12F, FontStyle.Regular);
+            using var brush = new SolidBrush(Color.White);
+            g.DrawString("Không thể đọc khung hình màn hình", font, brush, new PointF(16F, 16F));
+            return bmp;
         }
 
         private static Bitmap ResizeFrame(Bitmap source, int maxWidth, int maxHeight)
@@ -258,34 +217,15 @@ namespace CourseGuard.Backend.Services.Monitoring
 
             int width = Math.Max(1, (int)Math.Round(source.Width * scale));
             int height = Math.Max(1, (int)Math.Round(source.Height * scale));
-            var resized = new Bitmap(width, height);
+            var resized = new Bitmap(width, height, PixelFormat.Format24bppRgb);
             using Graphics graphics = Graphics.FromImage(resized);
-            graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+            graphics.InterpolationMode = InterpolationMode.Bilinear;
             graphics.DrawImage(source, 0, 0, width, height);
             return resized;
         }
 
         public void Dispose()
         {
-            if (_camera != null)
-            {
-                _camera.NewFrame -= Camera_NewFrame;
-                if (_camera.IsRunning)
-                {
-                    _camera.SignalToStop();
-                    _camera.WaitForStop();
-                }
-
-                _camera = null;
-            }
-
-            lock (_cameraFrameLock)
-            {
-                _latestCameraFrame?.Dispose();
-                _latestCameraFrame = null;
-            }
-
-            _firstCameraFrameReady.Dispose();
             _ws?.Dispose();
         }
     }

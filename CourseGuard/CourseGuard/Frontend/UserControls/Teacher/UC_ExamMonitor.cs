@@ -55,9 +55,10 @@ namespace CourseGuard.Frontend.UserControls.Teacher
             int examId = CurrentInt("ExamId");
             int studentId = CurrentInt("StudentId");
             int attemptId = CurrentInt("AttemptId");
+            string studentName = CurrentString("Sinh viên");
             if (examId > 0 && studentId > 0)
             {
-                var popup = new MonitorPopupForm(TeacherId, examId, studentId, attemptId);
+                var popup = new MonitorPopupForm(TeacherId, examId, studentId, attemptId, studentName);
                 popup.Show(FindForm());
             }
             else
@@ -70,13 +71,20 @@ namespace CourseGuard.Frontend.UserControls.Teacher
         protected override async Task EditAsync()
         {
             int selectedExamId = CurrentInt("ExamId");
-            List<int> activeExamIds = await Task.Run(() => ApplyCourseFilter(Controller.GetActiveExamSessions(TeacherId))
+            var sessions = await Task.Run(() => ApplyCourseFilter(Controller.GetActiveExamSessions(TeacherId)).ToList());
+            List<int> activeExamIds = sessions
                 .Select(s => s.ExamId)
                 .Where(id => id > 0)
                 .Distinct()
-                .ToList());
+                .ToList();
+            var studentNames = new Dictionary<int, string>();
+            foreach (var session in sessions)
+            {
+                if (session.StudentId > 0 && !string.IsNullOrWhiteSpace(session.StudentName))
+                    studentNames[session.StudentId] = session.StudentName;
+            }
 
-            var form = new MonitorAllForm(selectedExamId, activeExamIds);
+            var form = new MonitorAllForm(selectedExamId, activeExamIds, studentNames);
             form.Show(FindForm());
         }
     }

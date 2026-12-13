@@ -8,6 +8,9 @@ using System.Net.WebSockets;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using CourseGuard.Backend.Data;
+using CourseGuard.Backend.Models;
+using CourseGuard.Backend.Services;
 using CourseGuard.Backend.Services.Monitoring;
 using CourseGuard.Frontend.Helpers;
 using CourseGuard.Frontend.Theme;
@@ -16,8 +19,11 @@ namespace CourseGuard.Frontend.Forms.Teacher
 {
     public partial class MonitorAllForm : Form
     {
-        private readonly FlowLayoutPanel _flowLayoutPanel = new();
+        private readonly DoubleBufferedFlowLayout _flowLayoutPanel = new();
         private readonly ConcurrentDictionary<int, StudentMonitorCard> _studentCards = new();
+        private readonly ConcurrentDictionary<int, string> _studentNames = new();
+        private readonly ConcurrentDictionary<int, byte> _nameLookupInFlight = new();
+        private readonly ConcurrentDictionary<int, MonitorPopupForm> _openPopups = new();
         private readonly ConcurrentDictionary<int, ClientWebSocket> _relaySockets = new();
         private readonly CancellationTokenSource _cts = new();
         private readonly List<int> _relayExamIds;
@@ -26,11 +32,11 @@ namespace CourseGuard.Frontend.Forms.Teacher
         private ApiMonitorReceiver? _apiReceiver;
         private bool _cleanedUp;
 
-        public MonitorAllForm() : this(0, null)
+        public MonitorAllForm() : this(0, null, null)
         {
         }
 
-        public MonitorAllForm(int examId, IEnumerable<int>? examIds = null)
+        public MonitorAllForm(int examId, IEnumerable<int>? examIds = null, IReadOnlyDictionary<int, string>? studentNames = null)
         {
             _relayExamIds = (examIds ?? Array.Empty<int>())
                 .Concat(examId > 0 ? new[] { examId } : Array.Empty<int>())
@@ -38,9 +44,21 @@ namespace CourseGuard.Frontend.Forms.Teacher
                 .Distinct()
                 .ToList();
 
-            Text = "Giám sát tất cả sinh viên";
-            Width = 1000;
-            Height = 700;
+            if (studentNames != null)
+            {
+                foreach (var pair in studentNames)
+                {
+                    if (pair.Key > 0 && !string.IsNullOrWhiteSpace(pair.Value))
+                    {
+                        _studentNames[pair.Key] = pair.Value.Trim();
+                    }
+                }
+            }
+
+            DoubleBuffered = true;
+            Text = "Giám sát màn hình tất cả sinh viên";
+            Width = 1080;
+            Height = 720;
             StartPosition = FormStartPosition.CenterParent;
             BackColor = MetaTheme.Colors.FormBg;
 
@@ -50,11 +68,15 @@ namespace CourseGuard.Frontend.Forms.Teacher
             _flowLayoutPanel.BackColor = MetaTheme.Colors.FormBg;
             Controls.Add(_flowLayoutPanel);
 
-            if(CourseGuard.Backend.Services.ServerApiClient.Enabled)
+            if (ServerApiClient.Enabled)
             {
-                _apiReceiver=new();_apiReceiver.FrameReceived+=Service_FrameReceived;
+                _apiReceiver = new ApiMonitorReceiver();
+                _apiReceiver.FrameReceived += Service_FrameReceived;
             }
-            else TcpScreenMonitorService.Instance.FrameReceived += Service_FrameReceived;
+            else
+            {
+                TcpScreenMonitorService.Instance.FrameReceived += Service_FrameReceived;
+            }
             FormClosing += MonitorAllForm_FormClosing;
         }
 
@@ -90,8 +112,6 @@ namespace CourseGuard.Frontend.Forms.Teacher
                 _apiReceiver.FrameReceived -= Service_FrameReceived;
                 _apiReceiver.Dispose();
                 _apiReceiver = null;
-                DisposeCardImages();
-                return;
             }
 
             try
@@ -208,7 +228,6 @@ namespace CourseGuard.Frontend.Forms.Teacher
 
                     lock (_fragmentLock)
                     {
-                        // A complete WebSocket message ended at EndOfMessage; never carry over a truncated tail.
                         _fragmentBuffer.SetLength(0);
                     }
                 }
@@ -315,33 +334,42 @@ namespace CourseGuard.Frontend.Forms.Teacher
 
         private void Service_FrameReceived(object? sender, ScreenFrameReceivedEventArgs e)
         {
+            if (IsDisposed || _cleanedUp)
+                return;
+
             Bitmap? frame = null;
             try
             {
                 using var ms = new MemoryStream(e.JpegBytes);
                 using var source = Image.FromStream(ms);
-                frame = new Bitmap(source); // Create a clone
+                frame = new Bitmap(source);
 
-                if (IsDisposed)
+                if (IsDisposed || _cleanedUp)
                 {
                     frame.Dispose();
+                    return;
+                }
+
+                if (_studentCards.TryGetValue(e.StudentId, out var existingCard))
+                {
+                    existingCard.QueueFrame(frame, e.FrameType);
+                    frame = null;
                     return;
                 }
 
                 if (InvokeRequired)
                 {
                     Bitmap capturedFrame = frame;
+                    frame = null;
                     BeginInvoke(new MethodInvoker(() =>
                     {
-                        if (IsDisposed)
+                        if (IsDisposed || _cleanedUp)
                         {
                             capturedFrame.Dispose();
                             return;
                         }
-
                         UpdateStudentCard(e.StudentId, e.ExamId, e.AttemptId, capturedFrame, e.FrameType);
                     }));
-                    frame = null;
                 }
                 else
                 {
@@ -353,13 +381,12 @@ namespace CourseGuard.Frontend.Forms.Teacher
             catch
             {
                 frame?.Dispose();
-                // Bỏ qua nếu lỗi
             }
         }
 
-        private void UpdateStudentCard(int studentId, int examId, int attemptId, Image frame, byte frameType)
+        private void UpdateStudentCard(int studentId, int examId, int attemptId, Bitmap frame, byte frameType)
         {
-            if (IsDisposed)
+            if (IsDisposed || _cleanedUp)
             {
                 frame.Dispose();
                 return;
@@ -367,91 +394,272 @@ namespace CourseGuard.Frontend.Forms.Teacher
 
             if (!_studentCards.TryGetValue(studentId, out var card))
             {
-                card = new StudentMonitorCard(studentId, examId, attemptId, this);
+                string initialName = _studentNames.TryGetValue(studentId, out string? knownName)
+                    ? knownName
+                    : $"Sinh viên #{studentId}";
+                card = new StudentMonitorCard(studentId, examId, attemptId, initialName, OpenStudentDetailPopup);
                 _studentCards[studentId] = card;
                 _flowLayoutPanel.Controls.Add(card);
+
+                if (!_studentNames.ContainsKey(studentId))
+                {
+                    ResolveStudentNameAsync(studentId).FireAndForgetSafe(this);
+                }
             }
-            card.UpdateFrame(frame, frameType);
+
+            card.QueueFrame(frame, frameType);
         }
 
-        private class StudentMonitorCard : Panel
+        private async Task ResolveStudentNameAsync(int studentId)
+        {
+            if (studentId <= 0 || !_nameLookupInFlight.TryAdd(studentId, 1))
+                return;
+
+            try
+            {
+                string? resolvedName = null;
+                if (ServerApiClient.Enabled)
+                {
+                    var sessions = await ServerApiClient.PostAsync<List<TeacherActiveExamSessionModel>>(
+                        "api/teacher/GetActiveExamSessions",
+                        new { },
+                        _cts.Token);
+                    foreach (var s in sessions)
+                    {
+                        if (s.StudentId > 0 && !string.IsNullOrWhiteSpace(s.StudentName))
+                        {
+                            _studentNames[s.StudentId] = s.StudentName.Trim();
+                            if (s.StudentId == studentId)
+                                resolvedName = s.StudentName.Trim();
+                        }
+                    }
+                }
+                else
+                {
+                    resolvedName = await Task.Run(() => new CourseGuardDbContext("").GetUserById(studentId)?.FullName, _cts.Token);
+                }
+
+                if (!string.IsNullOrWhiteSpace(resolvedName))
+                {
+                    string cleanName = resolvedName.Trim();
+                    _studentNames[studentId] = cleanName;
+                    if (!IsDisposed && _studentCards.TryGetValue(studentId, out var card))
+                    {
+                        if (InvokeRequired)
+                            BeginInvoke(new MethodInvoker(() => card.SetStudentName(cleanName)));
+                        else
+                            card.SetStudentName(cleanName);
+                    }
+                }
+            }
+            catch
+            {
+            }
+            finally
+            {
+                _nameLookupInFlight.TryRemove(studentId, out _);
+            }
+        }
+
+        private void OpenStudentDetailPopup(int examId, int studentId, int attemptId, string studentName)
+        {
+            if (IsDisposed || _cleanedUp)
+                return;
+
+            if (_openPopups.TryGetValue(studentId, out var existing) && !existing.IsDisposed)
+            {
+                if (existing.WindowState == FormWindowState.Minimized)
+                    existing.WindowState = FormWindowState.Normal;
+                existing.Activate();
+                existing.BringToFront();
+                return;
+            }
+
+            string displayName = _studentNames.TryGetValue(studentId, out string? latestName) ? latestName : studentName;
+            var popup = new MonitorPopupForm(0, examId, studentId, attemptId, displayName);
+            popup.FormClosed += (_, _) => _openPopups.TryRemove(studentId, out _);
+            _openPopups[studentId] = popup;
+            popup.Show(this);
+        }
+
+        private sealed class DoubleBufferedFlowLayout : FlowLayoutPanel
+        {
+            public DoubleBufferedFlowLayout()
+            {
+                DoubleBuffered = true;
+            }
+        }
+
+        private sealed class StudentMonitorCard : Panel
         {
             private readonly PictureBox _pictureBox;
             private readonly Label _lblInfo;
             private readonly int _studentId;
             private readonly int _examId;
             private readonly int _attemptId;
+            private readonly Action<int, int, int, string> _onOpenDetail;
+            private string _studentName;
+            private Bitmap? _pendingFrame;
+            private byte _pendingFrameType;
+            private byte _lastFrameType;
+            private int _paintScheduled;
 
-            public StudentMonitorCard(int studentId, int examId, int attemptId, Form parentForm)
+            public StudentMonitorCard(
+                int studentId,
+                int examId,
+                int attemptId,
+                string studentName,
+                Action<int, int, int, string> onOpenDetail)
             {
                 _studentId = studentId;
                 _examId = examId;
                 _attemptId = attemptId;
+                _studentName = string.IsNullOrWhiteSpace(studentName) ? $"Sinh viên #{studentId}" : studentName;
+                _onOpenDetail = onOpenDetail;
 
-                Width = 240;
-                Height = 180;
+                DoubleBuffered = true;
+                Width = 320;
+                Height = 220;
                 Margin = new Padding(10);
                 BackColor = MetaTheme.Colors.CardBg;
                 BorderStyle = BorderStyle.FixedSingle;
+                Cursor = Cursors.Hand;
 
                 _pictureBox = new PictureBox
                 {
                     Dock = DockStyle.Fill,
                     SizeMode = PictureBoxSizeMode.Zoom,
-                    BackColor = Color.Black,
+                    BackColor = Color.FromArgb(20, 22, 26),
                     Cursor = Cursors.Hand
                 };
-                _pictureBox.Click += (_, _) =>
-                {
-                    var popup = new MonitorPopupForm(0, _examId, _studentId, _attemptId);
-                    popup.Show(parentForm);
-                };
+                _pictureBox.Click += (_, _) => _onOpenDetail(_examId, _studentId, _attemptId, _studentName);
 
                 _lblInfo = new Label
                 {
                     Dock = DockStyle.Bottom,
-                    Height = 30,
-                    Text = $"Sinh viên: {studentId}",
+                    Height = 32,
+                    Text = _studentName,
                     TextAlign = ContentAlignment.MiddleCenter,
+                    Font = MetaTheme.Fonts.BodySmBold(),
                     ForeColor = MetaTheme.Colors.TextPrimary,
-                    BackColor = MetaTheme.Colors.CardBg
+                    BackColor = MetaTheme.Colors.CardBg,
+                    AutoEllipsis = true,
+                    Cursor = Cursors.Hand
                 };
+                _lblInfo.Click += (_, _) => _onOpenDetail(_examId, _studentId, _attemptId, _studentName);
 
                 Controls.Add(_pictureBox);
                 Controls.Add(_lblInfo);
             }
 
-            public void UpdateFrame(Image frame, byte frameType)
+            public void SetStudentName(string name)
+            {
+                if (IsDisposed || string.IsNullOrWhiteSpace(name))
+                    return;
+
+                _studentName = name.Trim();
+                ApplyStatusHeader(_lastFrameType);
+            }
+
+            public void QueueFrame(Bitmap frame, byte frameType)
             {
                 if (IsDisposed)
                 {
                     frame.Dispose();
                     return;
                 }
+
+                _pendingFrameType = frameType;
+                Bitmap? stale = Interlocked.Exchange(ref _pendingFrame, frame);
+                stale?.Dispose();
+
+                if (Interlocked.CompareExchange(ref _paintScheduled, 1, 0) == 0)
+                {
+                    ScheduleUiFlush();
+                }
+            }
+
+            private void ScheduleUiFlush()
+            {
+                if (IsDisposed || !IsHandleCreated)
+                {
+                    Interlocked.Exchange(ref _paintScheduled, 0);
+                    Interlocked.Exchange(ref _pendingFrame, null)?.Dispose();
+                    return;
+                }
+
+                try
+                {
+                    if (InvokeRequired)
+                        BeginInvoke(new MethodInvoker(FlushPendingFrame));
+                    else
+                        FlushPendingFrame();
+                }
+                catch
+                {
+                    Interlocked.Exchange(ref _paintScheduled, 0);
+                    Interlocked.Exchange(ref _pendingFrame, null)?.Dispose();
+                }
+            }
+
+            private void FlushPendingFrame()
+            {
+                Interlocked.Exchange(ref _paintScheduled, 0);
+                if (IsDisposed)
+                {
+                    Interlocked.Exchange(ref _pendingFrame, null)?.Dispose();
+                    return;
+                }
+
+                Bitmap? next = Interlocked.Exchange(ref _pendingFrame, null);
+                if (next != null)
+                {
+                    ApplyFrameOnUiThread(next, _pendingFrameType);
+                }
+
+                if (Volatile.Read(ref _pendingFrame) != null && Interlocked.CompareExchange(ref _paintScheduled, 1, 0) == 0)
+                {
+                    ScheduleUiFlush();
+                }
+            }
+
+            private void ApplyFrameOnUiThread(Bitmap frame, byte frameType)
+            {
+                if (IsDisposed)
+                {
+                    frame.Dispose();
+                    return;
+                }
+
                 Image? old = _pictureBox.Image;
                 _pictureBox.Image = frame;
                 old?.Dispose();
 
-                _pictureBox.Refresh(); // Force redraw
+                _lastFrameType = frameType;
+                ApplyStatusHeader(frameType);
+            }
 
-                if (frameType == 1) // Cheating detected
+            private void ApplyStatusHeader(byte frameType)
+            {
+                if (frameType == 1)
                 {
-                    _lblInfo.BackColor = Color.Red;
+                    _lblInfo.BackColor = Color.FromArgb(220, 38, 38);
                     _lblInfo.ForeColor = Color.White;
-                    _lblInfo.Text = $"VI PHẠM (HS: {_studentId})";
-                    BackColor = Color.Red;
+                    _lblInfo.Text = $"CẢNH BÁO CHEAT - {_studentName}";
+                    BackColor = Color.FromArgb(220, 38, 38);
                 }
                 else
                 {
                     _lblInfo.BackColor = MetaTheme.Colors.CardBg;
                     _lblInfo.ForeColor = MetaTheme.Colors.TextPrimary;
-                    _lblInfo.Text = $"Sinh viên: {_studentId}";
+                    _lblInfo.Text = _studentName;
                     BackColor = MetaTheme.Colors.CardBg;
                 }
             }
 
             public void DisposeImage()
             {
+                Interlocked.Exchange(ref _pendingFrame, null)?.Dispose();
                 _pictureBox.Image?.Dispose();
                 _pictureBox.Image = null;
             }

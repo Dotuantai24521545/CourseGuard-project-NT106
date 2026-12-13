@@ -218,12 +218,6 @@ namespace CourseGuard.Frontend.Forms.Student
                 return;
             }
 
-            if (!StudentScreenStreamClient.IsCameraAvailable())
-            {
-                ShowErrorAndClose("Bài kiểm tra yêu cầu bật camera để giáo viên giám sát. Vui lòng kết nối webcam rồi vào làm bài lại.");
-                return;
-            }
-
             // --- Startup Anti-Cheat Checks ---
             //if (AntiCheatEngine.HasMultipleScreens())
             //{
