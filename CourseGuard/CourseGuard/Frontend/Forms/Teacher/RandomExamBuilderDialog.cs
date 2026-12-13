@@ -13,7 +13,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
 {
     public class RandomExamBuilderDialog : ThemedDialogBase
     {
-        private const string AllValue = "Tat ca";
+        private const string AllValue = "Tất cả";
 
         private readonly int _teacherId;
         private readonly int _examId;
@@ -24,9 +24,9 @@ namespace CourseGuard.Frontend.Forms.Teacher
         private readonly DarkNumericInput _medium = new();
         private readonly DarkNumericInput _hard = new();
         private readonly DataGridView _previewGrid = new();
-        private readonly Button _preview = TeacherTabChrome.SecondaryButton("Xem truoc");
-        private readonly Button _add = TeacherTabChrome.PrimaryButton("Them vao de");
-        private readonly Button _close = TeacherTabChrome.SecondaryButton("Dong");
+        private readonly Button _preview = TeacherTabChrome.SecondaryButton("Xem trước");
+        private readonly Button _add = TeacherTabChrome.PrimaryButton("Thêm vào đề");
+        private readonly Button _close = TeacherTabChrome.SecondaryButton("Đóng");
         private List<TeacherExamQuestionModel> _previewQuestions = new();
         private string _previewCriteriaSignature = string.Empty;
         private bool _previewLoaded;
@@ -38,8 +38,8 @@ namespace CourseGuard.Frontend.Forms.Teacher
             _teacherId = teacherId;
             _examId = examId;
             _courseId = courseId;
-            Text = "Tao de ngau nhien";
-            Width = 920;
+            Text = "Tạo đề ngẫu nhiên";
+            Width = 960;
             Height = 620;
             BuildLayout();
             WireEvents();
@@ -53,23 +53,31 @@ namespace CourseGuard.Frontend.Forms.Teacher
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
             var criteria = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 8, RowCount = 2 };
-            for (int i = 0; i < 8; i++)
-                criteria.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 12.5f));
+            criteria.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 72f));
+            criteria.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33f));
+            criteria.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 84f));
+            criteria.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33f));
+            criteria.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 68f));
+            criteria.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.34f));
+            criteria.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 124f));
+            criteria.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 148f));
 
             _chapter.DropDownStyle = ComboBoxStyle.DropDownList;
             _easy.Value = 0;
             _medium.Value = 0;
             _hard.Value = 0;
 
-            criteria.Controls.Add(new Label { Text = "Chuong", Dock = DockStyle.Fill, TextAlign = System.Drawing.ContentAlignment.MiddleLeft }, 0, 0);
+            criteria.Controls.Add(new Label { Text = "Chương", Dock = DockStyle.Fill, TextAlign = System.Drawing.ContentAlignment.MiddleLeft }, 0, 0);
             criteria.Controls.Add(_chapter, 1, 0);
             criteria.SetColumnSpan(_chapter, 3);
-            criteria.Controls.Add(new Label { Text = "EASY", Dock = DockStyle.Fill, TextAlign = System.Drawing.ContentAlignment.MiddleLeft }, 0, 1);
+            criteria.Controls.Add(new Label { Text = "Dễ (Easy)", Dock = DockStyle.Fill, TextAlign = System.Drawing.ContentAlignment.MiddleLeft }, 0, 1);
             criteria.Controls.Add(_easy, 1, 1);
-            criteria.Controls.Add(new Label { Text = "MEDIUM", Dock = DockStyle.Fill, TextAlign = System.Drawing.ContentAlignment.MiddleLeft }, 2, 1);
+            criteria.Controls.Add(new Label { Text = "TB (Medium)", Dock = DockStyle.Fill, TextAlign = System.Drawing.ContentAlignment.MiddleLeft }, 2, 1);
             criteria.Controls.Add(_medium, 3, 1);
-            criteria.Controls.Add(new Label { Text = "HARD", Dock = DockStyle.Fill, TextAlign = System.Drawing.ContentAlignment.MiddleLeft }, 4, 1);
+            criteria.Controls.Add(new Label { Text = "Khó (Hard)", Dock = DockStyle.Fill, TextAlign = System.Drawing.ContentAlignment.MiddleLeft }, 4, 1);
             criteria.Controls.Add(_hard, 5, 1);
+            _preview.Dock = DockStyle.Fill;
+            _add.Dock = DockStyle.Fill;
             criteria.Controls.Add(_preview, 6, 1);
             criteria.Controls.Add(_add, 7, 1);
             root.Controls.Add(criteria, 0, 0);
@@ -80,9 +88,9 @@ namespace CourseGuard.Frontend.Forms.Teacher
             _previewGrid.AllowUserToAddRows = false;
             _previewGrid.Columns.Add("Id", "Id");
             _previewGrid.Columns["Id"]!.Visible = false;
-            _previewGrid.Columns.Add("Difficulty", "Do kho");
-            _previewGrid.Columns.Add("Chapter", "Chuong");
-            _previewGrid.Columns.Add("Question", "Cau hoi");
+            _previewGrid.Columns.Add("Difficulty", "Độ khó");
+            _previewGrid.Columns.Add("Chapter", "Chương");
+            _previewGrid.Columns.Add("Question", "Câu hỏi");
             _previewGrid.Columns["Question"]!.AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
             root.Controls.Add(_previewGrid, 0, 1);
 
@@ -126,7 +134,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
             IReadOnlyList<RandomQuestionCriteria> criteria = BuildCriteria();
             if (criteria.Count == 0)
             {
-                MetaTheme.ShowModernDialog("Vui long nhap so cau can lay.", "Thong bao", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MetaTheme.ShowModernDialog("Vui lòng nhập số câu cần lấy.", "Thông báo", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
@@ -167,7 +175,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
             IReadOnlyList<RandomQuestionCriteria> criteria = BuildCriteria();
             if (criteria.Count == 0)
             {
-                MetaTheme.ShowModernDialog("Vui long nhap so cau can them.", "Thong bao", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MetaTheme.ShowModernDialog("Vui lòng nhập số câu cần thêm.", "Thông báo", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
@@ -196,7 +204,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
                 if (addedCount > 0)
                 {
                     QuestionsAdded = true;
-                    MetaTheme.ShowModernDialog($"Da them {addedCount} cau hoi ngau nhien vao de.", "Thanh cong", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    MetaTheme.ShowModernDialog($"Đã thêm {addedCount} câu hỏi ngẫu nhiên vào đề.", "Thành công", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     Close();
                 }
             }
@@ -213,7 +221,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
 
         private static void ShowGuardedQuestionAddFailure()
         {
-            MetaTheme.ShowModernDialog("Khong the them cau hoi. Bai kiem tra co the khong con o trang thai nhap hoac cac cau hoi da co trong de.", "Khong the them cau hoi", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MetaTheme.ShowModernDialog("Không thể thêm câu hỏi. Bài kiểm tra có thể không còn ở trạng thái nháp hoặc các câu hỏi đã có trong đề.", "Không thể thêm câu hỏi", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
 
         private static string CriteriaSignature(IReadOnlyList<RandomQuestionCriteria> criteria) =>

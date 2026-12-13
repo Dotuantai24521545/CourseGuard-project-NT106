@@ -6043,6 +6043,65 @@ Run("frontend contains zero emoji literals or escapes", () =>
     }
     AssertTrue(offenders.Count == 0, "Frontend must not contain emoji characters: " + string.Join(", ", offenders));
 });
+
+Run("single instance guard prevents multiple app instances and activates existing window", () =>
+{
+    string programSource = File.ReadAllText(Path.Combine(RepoRoot(), "CourseGuard", "CourseGuard", "Frontend", "Program.cs"));
+    string guardSource = File.ReadAllText(Path.Combine(RepoRoot(), "CourseGuard", "CourseGuard", "Frontend", "Helpers", "SingleInstanceGuard.cs"));
+
+    AssertTrue(programSource.Contains("SingleInstanceGuard.TryAcquire()"), "Program.Main must acquire single-instance mutex");
+    AssertTrue(programSource.Contains("SingleInstanceGuard.SignalExistingInstance()"), "Second instance must signal existing instance before exiting");
+    AssertTrue(guardSource.Contains("SetForegroundWindow") && guardSource.Contains("ShowWindow"), "SingleInstanceGuard must restore and focus open window");
+
+    Type guardType = typeof(CourseGuard.Frontend.Forms.Student.DoExamForm).Assembly.GetType("CourseGuard.Frontend.Helpers.SingleInstanceGuard")
+        ?? throw new InvalidOperationException("SingleInstanceGuard type must exist");
+    MethodInfo tryAcquire = guardType.GetMethod("TryAcquire", BindingFlags.Public | BindingFlags.Static)
+        ?? throw new InvalidOperationException("TryAcquire must exist");
+
+    using var first = tryAcquire.Invoke(null, null) as IDisposable
+        ?? throw new InvalidOperationException("First TryAcquire must succeed");
+    object? second = tryAcquire.Invoke(null, null);
+    AssertTrue(second is null, "Second TryAcquire in same session must return null while first holds mutex");
+});
+
+Run("random exam builder and button use accented Vietnamese text", () =>
+{
+    string randomDialog = File.ReadAllText(Path.Combine(RepoRoot(), "CourseGuard", "CourseGuard", "Frontend", "Forms", "Teacher", "RandomExamBuilderDialog.cs"));
+    string questionsDialog = File.ReadAllText(Path.Combine(RepoRoot(), "CourseGuard", "CourseGuard", "Frontend", "Forms", "Teacher", "TeacherExamQuestionsDialog.cs"));
+
+    AssertFalse(questionsDialog.Contains("Tao ngau nhien"), "Question dialog button must use Vietnamese diacritics");
+    AssertTrue(questionsDialog.Contains("Tạo ngẫu nhiên"), "Question dialog button must say Tạo ngẫu nhiên");
+    AssertFalse(randomDialog.Contains("Tao de ngau nhien"), "Random dialog title must use Vietnamese diacritics");
+    AssertFalse(randomDialog.Contains("Xem truoc"), "Preview button must use Vietnamese diacritics");
+    AssertFalse(randomDialog.Contains("Them vao de"), "Add button must use Vietnamese diacritics");
+    AssertTrue(randomDialog.Contains("Tạo đề ngẫu nhiên") && randomDialog.Contains("Xem trước") && randomDialog.Contains("Thêm vào đề"),
+        "RandomExamBuilderDialog must use accented Vietnamese labels");
+});
+
+Run("do exam question buttons disable ellipsis and reserve width for numbers over 10", () =>
+{
+    string doExam = File.ReadAllText(Path.Combine(RepoRoot(), "CourseGuard", "CourseGuard", "Frontend", "Forms", "Student", "DoExamForm.cs"));
+    AssertTrue(doExam.Contains("AutoEllipsis = false") && doExam.Contains("Padding = Padding.Empty") && doExam.Contains("Width = 44"),
+        "DoExamForm question buttons must fit multi-digit numbers without ellipsis");
+});
+
+Run("exam score editing is blocked for teachers and exposed only to admins", () =>
+{
+    string teacherResults = File.ReadAllText(Path.Combine(RepoRoot(), "CourseGuard", "CourseGuard", "Frontend", "UserControls", "Teacher", "UC_TeacherResults.cs"));
+    string teacherApi = File.ReadAllText(Path.Combine(RepoRoot(), "CourseGuard", "CourseGuard.Server", "TeacherApi.cs"));
+    string reportsApi = File.ReadAllText(Path.Combine(RepoRoot(), "CourseGuard", "CourseGuard.Server", "ReportsApi.cs"));
+    string adminReports = File.ReadAllText(Path.Combine(RepoRoot(), "CourseGuard", "CourseGuard", "Frontend", "UserControls", "Admin", "UC_AdminReports.cs"));
+    string submissionsDialog = File.ReadAllText(Path.Combine(RepoRoot(), "CourseGuard", "CourseGuard", "Frontend", "Forms", "Teacher", "TeacherSubmissionsDialog.cs"));
+
+    AssertTrue(teacherResults.Contains("EditButton.Visible = false"), "Teacher results must hide Update Score button");
+    AssertTrue(teacherApi.Contains("MapPost(\"/UpdateScore\", () => Results.Forbid())"), "Teacher API must forbid exam score updates");
+    AssertTrue(reportsApi.Contains("MapPost(\"/admin/exam-scores/update\"") && reportsApi.Contains("RequireRole(\"ADMIN\")"),
+        "Admin reports API must provide ADMIN-only exam score update endpoint");
+    AssertTrue(adminReports.Contains("Cập nhật điểm thi") && adminReports.Contains("Bảng điểm bài thi"),
+        "Admin reports UI must support updating exam scores");
+    AssertTrue(submissionsDialog.Contains("_btnSaveGrade") && submissionsDialog.Contains("UpdateGradeAsync"),
+        "Teacher assignment grading must remain available");
+});
 TestRunner.PrintSummary();
 
 Console.WriteLine(Environment.ExitCode == 0 ? "Feature tests passed." : "Feature tests failed.");
