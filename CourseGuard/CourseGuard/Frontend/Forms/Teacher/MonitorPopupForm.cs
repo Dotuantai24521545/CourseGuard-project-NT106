@@ -523,7 +523,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
             
             if (frameType == 1) // Cảnh báo gian lận
             {
-                _status.Text = "🚨 PHÁT HIỆN GIAN LẬN: SINH VIÊN CỐ TÌNH CHUYỂN TAB 🚨";
+                _status.Text = "PHÁT HIỆN GIAN LẬN: SINH VIÊN CỐ TÌNH CHUYỂN TAB";
                 _status.ForeColor = Color.Red;
                 _status.BackColor = Color.Yellow;
             }

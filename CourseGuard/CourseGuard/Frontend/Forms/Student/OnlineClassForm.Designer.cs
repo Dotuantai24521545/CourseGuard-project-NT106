@@ -229,7 +229,7 @@ namespace CourseGuard.Frontend.Forms.Student
             this.btnRaiseHand.Name = "btnRaiseHand";
             this.btnRaiseHand.Size = new System.Drawing.Size(56, 50);
             this.btnRaiseHand.TabIndex = 6;
-            this.btnRaiseHand.Text = "\u270B";
+            this.btnRaiseHand.Text = "Giơ tay";
             this.btnRaiseHand.UseVisualStyleBackColor = false;
             // 
             // btnToggleChat
@@ -350,7 +350,7 @@ namespace CourseGuard.Frontend.Forms.Student
             "[GV] Nguyễn Văn A",
             "Bạn",
             "Lê Văn B",
-            "Trần Thị C \u270B",
+            "Trần Thị C (Giơ tay)",
             "Phạm Văn D (Muted)"});
             this.lstParticipants.Location = new System.Drawing.Point(12, 44);
             this.lstParticipants.Name = "lstParticipants";

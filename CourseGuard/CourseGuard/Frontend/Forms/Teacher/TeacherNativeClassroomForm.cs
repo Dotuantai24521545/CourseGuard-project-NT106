@@ -639,7 +639,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
             }
 
             if (_handBanner == null || _handBanner.IsDisposed) return;
-            _handBanner.Text = "✋ Đang giơ tay: " + string.Join(", ", _webRtcRaisedHands.Values);
+            _handBanner.Text = "Đang giơ tay: " + string.Join(", ", _webRtcRaisedHands.Values);
             _handBanner.Visible = _webRtcRaisedHands.Count > 0;
         }
 
@@ -662,6 +662,25 @@ namespace CourseGuard.Frontend.Forms.Teacher
             this.InvokeIfRequired(() =>
             {
                 string eventName = e.EventName.ToLowerInvariant();
+                if (eventName == "meet-action")
+                {
+                    string? action = e.Payload.TryGetProperty("action", out var actionEl) ? actionEl.GetString() : null;
+                    if (string.Equals(action, "leave", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _ = RequestEndClassCloseAsync();
+                    }
+                    else if (string.Equals(action, "copy-room", StringComparison.OrdinalIgnoreCase)
+                        && e.Payload.TryGetProperty("roomCode", out var codeEl))
+                    {
+                        string? code = codeEl.GetString();
+                        if (!string.IsNullOrWhiteSpace(code))
+                        {
+                            try { Clipboard.SetText(code); } catch { }
+                            SafeAddEvent($"Đã sao chép mã phòng: {code}");
+                        }
+                    }
+                    return;
+                }
                 if (eventName == "mic-state")
                 {
                     _isMicOn = e.Payload.TryGetProperty("enabled", out var enabled) && enabled.ValueKind == System.Text.Json.JsonValueKind.True;
@@ -1693,7 +1712,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
         private static string GetStudentTileLabelText(StudentTileState state)
         {
             string displayName = GetStudentDisplayName(state);
-            return state.IsHandRaised ? $"✋ {displayName}" : displayName;
+            return state.IsHandRaised ? $"[Giơ tay] {displayName}" : displayName;
         }
 
         private void RenderStudentAvatarMode(StudentTileState state, StudentTileControls controls)

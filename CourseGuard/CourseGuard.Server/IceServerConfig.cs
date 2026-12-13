@@ -30,7 +30,9 @@ internal static class IceServerConfig
         ParseTurnTtlSeconds(Environment.GetEnvironmentVariable("WEBRTC_TURN_TTL_SECONDS")),
         userId,
         sessionId,
-        now);
+        now,
+        Environment.GetEnvironmentVariable("WEBRTC_TURN_USERNAME"),
+        Environment.GetEnvironmentVariable("WEBRTC_TURN_CREDENTIAL"));
 
     public static int ParseTurnTtlSeconds(string? raw)
     {
@@ -46,7 +48,9 @@ internal static class IceServerConfig
         int ttlSeconds,
         int userId,
         int sessionId,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        string? staticTurnUsername = null,
+        string? staticTurnCredential = null)
     {
         var servers = new List<IceServer>();
         foreach (var url in Split(string.IsNullOrWhiteSpace(stunUrls) ? DefaultStun : stunUrls))
@@ -57,19 +61,31 @@ internal static class IceServerConfig
             .Where(url => url.StartsWith("turn:", StringComparison.OrdinalIgnoreCase) || url.StartsWith("turns:", StringComparison.OrdinalIgnoreCase))
             .ToList();
 
-        // TURN without credentials is rejected by browsers and would break the whole RTCPeerConnection,
-        // and a fixed password would stay valid for anyone who copied it: without a secret, STUN only.
-        if (validTurnUrls.Count == 0 || string.IsNullOrWhiteSpace(turnSecret) || userId <= 0 || sessionId <= 0)
+        if (validTurnUrls.Count == 0 || userId <= 0 || sessionId <= 0)
             return new(servers, null);
 
-        int effectiveTtl = Math.Clamp(ttlSeconds <= 0 ? DefaultTurnTtlSeconds : ttlSeconds, MinTurnTtlSeconds, MaxTurnTtlSeconds);
-        DateTimeOffset expiresAt = now.AddSeconds(effectiveTtl);
-        // coturn REST API format "<unix expiry>:<user tag>"; coturn rejects the credential once the time has passed.
-        string username = $"{expiresAt.ToUnixTimeSeconds()}:u{userId}-s{sessionId}";
-        string credential = ComputeTurnCredential(turnSecret.Trim(), username);
-        foreach (var url in validTurnUrls)
-            servers.Add(new(url, username, credential));
-        return new(servers, expiresAt);
+        if (!string.IsNullOrWhiteSpace(turnSecret))
+        {
+            int effectiveTtl = Math.Clamp(ttlSeconds <= 0 ? DefaultTurnTtlSeconds : ttlSeconds, MinTurnTtlSeconds, MaxTurnTtlSeconds);
+            DateTimeOffset expiresAt = now.AddSeconds(effectiveTtl);
+            // coturn REST API format "<unix expiry>:<user tag>"; coturn rejects the credential once the time has passed.
+            string username = $"{expiresAt.ToUnixTimeSeconds()}:u{userId}-s{sessionId}";
+            string credential = ComputeTurnCredential(turnSecret.Trim(), username);
+            foreach (var url in validTurnUrls)
+                servers.Add(new(url, username, credential));
+            return new(servers, expiresAt);
+        }
+
+        if (!string.IsNullOrWhiteSpace(staticTurnUsername) && !string.IsNullOrWhiteSpace(staticTurnCredential))
+        {
+            string username = staticTurnUsername.Trim();
+            string credential = staticTurnCredential.Trim();
+            foreach (var url in validTurnUrls)
+                servers.Add(new(url, username, credential));
+            return new(servers, null);
+        }
+
+        return new(servers, null);
     }
 
     /// <summary>

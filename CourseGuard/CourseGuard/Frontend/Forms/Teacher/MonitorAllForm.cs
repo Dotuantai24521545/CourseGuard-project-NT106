@@ -438,7 +438,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
                 {
                     _lblInfo.BackColor = Color.Red;
                     _lblInfo.ForeColor = Color.White;
-                    _lblInfo.Text = $"🚨 VI PHẠM (HS: {_studentId}) 🚨";
+                    _lblInfo.Text = $"VI PHẠM (HS: {_studentId})";
                     BackColor = Color.Red;
                 }
                 else

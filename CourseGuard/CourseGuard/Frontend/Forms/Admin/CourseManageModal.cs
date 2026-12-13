@@ -87,7 +87,7 @@ namespace CourseGuard.Frontend.Forms.Admin
             lblTitle.ForeColor = AppColors.TextPrimary;
 
             // Modern Close Button — flush with right edge
-            btnClose.Text = "\u2715";
+            btnClose.Text = "X";
             btnClose.Font = new Font("Segoe UI", 13, FontStyle.Regular);
             btnClose.Dock = DockStyle.Right;
             btnClose.Width = 64; // 4:3 ratio: height=48, width=48*4/3=64
@@ -793,7 +793,7 @@ namespace CourseGuard.Frontend.Forms.Admin
                 txt = new TextBox { Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, ReadOnly = true, BackColor = AppColors.BgInput, ForeColor = AppColors.TextPrimary, Font = new Font("Segoe UI", 10), Cursor = Cursors.Hand, TabStop = false };
                 txt.AutoSize = false;
 
-                btn = new Button { Dock = DockStyle.Right, Width = 36, FlatStyle = FlatStyle.Flat, Text = "📅", Cursor = Cursors.Hand, BackColor = AppColors.BgInput, ForeColor = AppColors.TextSecondary, Font = new Font("Segoe UI Symbol", 8.5f), TabStop = false, UseVisualStyleBackColor = false };
+                btn = new Button { Dock = DockStyle.Right, Width = 36, FlatStyle = FlatStyle.Flat, Text = "Lịch", Cursor = Cursors.Hand, BackColor = AppColors.BgInput, ForeColor = AppColors.TextSecondary, Font = new Font("Segoe UI Symbol", 8.5f), TabStop = false, UseVisualStyleBackColor = false };
                 btn.FlatAppearance.BorderSize = 0;
                 btn.FlatAppearance.MouseOverBackColor = AppColors.BgCardHover;
                 btn.FlatAppearance.MouseDownBackColor = AppColors.BgElevated;

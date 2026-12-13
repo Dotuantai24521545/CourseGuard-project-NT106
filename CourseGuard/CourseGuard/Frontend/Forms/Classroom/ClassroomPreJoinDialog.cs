@@ -26,24 +26,27 @@ namespace CourseGuard.Frontend.Forms.Classroom
             MicEnabled = _lastMicEnabled;
             CameraEnabled = _lastCameraEnabled;
 
-            Text = "Chuẩn bị vào lớp";
-            Width = 520;
+            Text = "Chuẩn bị tham gia cuộc họp";
+            Width = 540;
             Height = 360;
             StartPosition = FormStartPosition.CenterParent;
 
+            var meetBg = Color.FromArgb(32, 33, 36);
+            var meetTile = Color.FromArgb(60, 64, 67);
             var layout = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill,
                 ColumnCount = 2,
                 RowCount = 3,
-                BackColor = AppColors.BgCard,
-                Padding = new Padding(4, 8, 4, 4)
+                BackColor = meetBg,
+                Padding = new Padding(12, 12, 12, 8)
             };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 96));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            ContentPanel.BackColor = meetBg;
             ContentPanel.Controls.Add(layout);
 
             var title = new Label
@@ -51,8 +54,8 @@ namespace CourseGuard.Frontend.Forms.Classroom
                 AutoSize = true,
                 Dock = DockStyle.Fill,
                 Text = string.IsNullOrWhiteSpace(classTitle) ? "Lớp học trực tuyến" : classTitle,
-                Font = new Font(AppFonts.Body.FontFamily, 12f, FontStyle.Bold),
-                ForeColor = AppColors.TextPrimary,
+                Font = new Font(AppFonts.Body.FontFamily, 12.5f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(232, 234, 237),
                 Padding = new Padding(0, 0, 0, 12)
             };
             layout.Controls.Add(title, 0, 0);
@@ -68,9 +71,9 @@ namespace CourseGuard.Frontend.Forms.Classroom
             var hint = new Label
             {
                 Dock = DockStyle.Fill,
-                Text = "Bấm để bật hoặc tắt trước khi vào. Trong lớp vẫn đổi được bằng các nút bên dưới.",
+                Text = "Bấm để bật hoặc tắt thiết bị trước khi vào. Trong phòng họp vẫn đổi được ở thanh điều khiển phía dưới.",
                 Font = AppFonts.Body,
-                ForeColor = AppColors.TextSecondary,
+                ForeColor = Color.FromArgb(154, 160, 166),
                 Padding = new Padding(0, 12, 0, 0)
             };
             layout.Controls.Add(hint, 0, 2);
@@ -128,10 +131,12 @@ namespace CourseGuard.Frontend.Forms.Classroom
 
         private void RenderButtons()
         {
-            _cameraButton.Text = CameraEnabled ? "📷  Camera: Bật" : "📷  Camera: Tắt";
-            _cameraButton.BackColor = CameraEnabled ? AppColors.AccentBlue : AppColors.Danger;
-            _micButton.Text = MicEnabled ? "🎤  Micro: Bật" : "🎤  Micro: Tắt";
-            _micButton.BackColor = MicEnabled ? AppColors.AccentBlue : AppColors.Danger;
+            var onColor = Color.FromArgb(60, 64, 67);
+            var offColor = Color.FromArgb(234, 67, 53);
+            _cameraButton.Text = CameraEnabled ? "Camera: Đang bật" : "Camera: Đang tắt";
+            _cameraButton.BackColor = CameraEnabled ? onColor : offColor;
+            _micButton.Text = MicEnabled ? "Micro: Đang bật" : "Micro: Đang tắt";
+            _micButton.BackColor = MicEnabled ? onColor : offColor;
         }
     }
 }

@@ -439,7 +439,7 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
                 e.Graphics.DrawPath(border, path);
 
                 Rectangle badgeRect = new(Padding.Left, Padding.Top, 86, 18);
-                TextRenderer.DrawText(e.Graphics, "📊 Vote", AppFonts.Caption, badgeRect, _isMine ? Color.White : AppColors.AccentBlue, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+                TextRenderer.DrawText(e.Graphics, "Bình chọn", AppFonts.Caption, badgeRect, _isMine ? Color.White : AppColors.AccentBlue, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
 
                 int questionTop = Padding.Top + 20;
                 Rectangle questionRect = new(Padding.Left, questionTop, Width - Padding.Horizontal, OptionHost.Top - questionTop - 8);

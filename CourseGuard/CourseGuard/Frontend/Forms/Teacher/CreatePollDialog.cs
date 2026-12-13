@@ -240,7 +240,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
             var settings = new Button
             {
                 Dock = DockStyle.Fill,
-                Text = "⚙",
+                Text = "Tùy chọn",
                 BackColor = _surface,
                 ForeColor = _text,
                 FlatStyle = FlatStyle.Flat,

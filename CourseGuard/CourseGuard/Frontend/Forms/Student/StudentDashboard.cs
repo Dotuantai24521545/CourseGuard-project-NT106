@@ -129,7 +129,7 @@ namespace CourseGuard.Frontend.Forms.Student
             };
             var lblWarning = new Label
             {
-                Text = "⚠️ Mật khẩu của bạn là mật khẩu tạm thời. Bạn bắt buộc phải đổi mật khẩu tại trang Hồ sơ để mở khóa toàn bộ chức năng hệ thống.",
+                Text = "Cảnh báo: Mật khẩu của bạn là mật khẩu tạm thời. Bạn bắt buộc phải đổi mật khẩu tại trang Hồ sơ để mở khóa toàn bộ chức năng hệ thống.",
                 ForeColor = Color.FromArgb(255, 100, 100),
                 Font = AppFonts.Semibold(9.5f),
                 Dock = DockStyle.Fill,

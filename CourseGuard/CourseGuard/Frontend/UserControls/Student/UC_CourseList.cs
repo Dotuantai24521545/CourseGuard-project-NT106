@@ -344,23 +344,23 @@ namespace CourseGuard.Frontend.UserControls.Student
             _activeCourseId = course.Id;
             _activeCourseName = course.Name;
             lblDetailName.ForeColor = MetaTheme.Colors.Accent;
-            lblDetailTeacher.Text = $"👤 Giảng viên: {course.TeacherName}";
+            lblDetailTeacher.Text = $"Giảng viên: {course.TeacherName}";
 
             if (course.StartDate != DateTime.MinValue)
-                lblDetailDates.Text = $"📅 {course.StartDate:dd/MM/yyyy} → {course.EndDate:dd/MM/yyyy}";
+                lblDetailDates.Text = $"Thời gian: {course.StartDate:dd/MM/yyyy} → {course.EndDate:dd/MM/yyyy}";
             else
-                lblDetailDates.Text = "📅 Chưa xác định";
+                lblDetailDates.Text = "Thời gian: Chưa xác định";
 
             // Đếm số sinh viên đã đăng ký
             int count = 0;
             try
             {
                 count = _controller.GetEnrolledCount(courseId);
-                lblDetailStudents.Text = $"👥 Số sinh viên đã đăng ký: {count}";
+                lblDetailStudents.Text = $"Số sinh viên đã đăng ký: {count}";
             }
             catch
             {
-                lblDetailStudents.Text = "👥 Không thể tải";
+                lblDetailStudents.Text = "Số sinh viên: Không thể tải";
             }
 
             LearningUxPresentation view = StudentCourseUxPresenter.PresentAvailableCourse(course, count, DateTime.Now);
@@ -474,13 +474,13 @@ namespace CourseGuard.Frontend.UserControls.Student
             int enrolledCount = 0;
             try { enrolledCount = _controller.GetEnrolledCount(course.Id); } catch { }
 
-            string info = $"📚 {course.Name}\n\n" +
-                          $"👤 Giảng viên: {course.TeacherName}\n" +
-                          $"📅 Bắt đầu: {(course.StartDate != DateTime.MinValue ? course.StartDate.ToString("dd/MM/yyyy") : "N/A")}\n" +
-                          $"📅 Kết thúc: {(course.EndDate != DateTime.MinValue ? course.EndDate.ToString("dd/MM/yyyy") : "N/A")}\n" +
-                          $"👥 Số SV đã đăng ký: {enrolledCount}\n" +
-                          $"📋 Trạng thái: {course.Status}\n\n" +
-                          $"📖 Mô tả:\n{(string.IsNullOrWhiteSpace(course.Description) ? "(Không có)" : course.Description)}";
+            string info = $"{course.Name}\n\n" +
+                          $"Giảng viên: {course.TeacherName}\n" +
+                          $"Bắt đầu: {(course.StartDate != DateTime.MinValue ? course.StartDate.ToString("dd/MM/yyyy") : "N/A")}\n" +
+                          $"Kết thúc: {(course.EndDate != DateTime.MinValue ? course.EndDate.ToString("dd/MM/yyyy") : "N/A")}\n" +
+                          $"Số SV đã đăng ký: {enrolledCount}\n" +
+                          $"Trạng thái: {course.Status}\n\n" +
+                          $"Mô tả:\n{(string.IsNullOrWhiteSpace(course.Description) ? "(Không có)" : course.Description)}";
 
             MetaTheme.ShowModernDialog(info, "Chi tiết khóa học");
         }

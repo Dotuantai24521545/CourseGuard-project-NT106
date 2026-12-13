@@ -291,8 +291,8 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
 
             bool failed = string.Equals(_message.DeliveryStatus, "FAILED", StringComparison.OrdinalIgnoreCase);
             string text = failed
-                ? $"⚠ Lỗi gửi{(string.IsNullOrWhiteSpace(_message.DeliveryError) ? string.Empty : $": {_message.DeliveryError}")}"
-                : "⏳ Đang gửi...";
+                ? $"Lỗi gửi{(string.IsNullOrWhiteSpace(_message.DeliveryError) ? string.Empty : $": {_message.DeliveryError}")}"
+                : "Đang gửi...";
 
             return new Label
             {
@@ -316,7 +316,7 @@ namespace CourseGuard.Frontend.UserControls.Shared.Chat
                 string fileName = string.IsNullOrWhiteSpace(message.FileName) ? "Tệp đính kèm" : message.FileName;
                 fileName = AddLongTokenBreakOpportunities(fileName);
                 string caption = string.IsNullOrWhiteSpace(message.Content) ? string.Empty : $"\n{message.Content}";
-                return $"📎 {fileName} ({sizeText}){caption}";
+                return $"Tệp: {fileName} ({sizeText}){caption}";
             }
 
             string content = string.IsNullOrWhiteSpace(message.Content) ? "(Tin nhắn trống)" : message.Content;

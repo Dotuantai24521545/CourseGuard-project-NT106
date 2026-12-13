@@ -273,16 +273,16 @@ namespace CourseGuard.Frontend.UserControls.Teacher
 
             LearningUxPresentation view = TeacherCourseUxPresenter.Present(course);
             _detailName.Text = course.Name;
-            _detailDates.Text = $"📅 {FormatDate(course.StartDate)} → {FormatDate(course.EndDate)}";
+            _detailDates.Text = $"Thời gian: {FormatDate(course.StartDate)} → {FormatDate(course.EndDate)}";
             _detailStatus.Text = $"● Trạng thái: {view.StatusText} • {view.PrimaryActionText}";
             _detailStatus.ForeColor = StatusColor(course.Status);
-            _detailStudents.Text = $"👥 Học viên: {course.StudentCount}";
+            _detailStudents.Text = $"Học viên: {course.StudentCount}";
             _detailRejectionReason.Text = IsRejected(course.Status) && !string.IsNullOrWhiteSpace(course.RejectionReason)
-                ? $"⚠ {course.RejectionReason}"
+                ? $"Lý do từ chối: {course.RejectionReason}"
                 : string.Empty;
             _detailDescription.Text = string.IsNullOrWhiteSpace(course.Description)
-                ? $"📖 {view.DetailText}"
-                : $"📖 {course.Description}\n{view.DetailText}";
+                ? $"{view.DetailText}"
+                : $"{course.Description}\n{view.DetailText}";
         }
 
         private void ClearDetailPanel()
@@ -355,14 +355,14 @@ namespace CourseGuard.Frontend.UserControls.Teacher
         {
             LearningUxPresentation view = TeacherCourseUxPresenter.Present(course);
             string info = (string.IsNullOrWhiteSpace(prefix) ? string.Empty : prefix + "\n\n") +
-                          $"📚 {course.Name}\n\n" +
-                          $"📅 Bắt đầu: {FormatDate(course.StartDate)}\n" +
-                          $"📅 Kết thúc: {FormatDate(course.EndDate)}\n" +
-                          $"📋 Trạng thái: {view.StatusText}\n" +
-                          $"➡ Tiếp theo: {view.PrimaryActionText}\n" +
-                          $"👥 Học viên: {course.StudentCount}\n" +
-                          (string.IsNullOrWhiteSpace(course.RejectionReason) ? string.Empty : $"⚠ Lý do từ chối: {course.RejectionReason}\n") +
-                          $"\n📖 Mô tả:\n{(string.IsNullOrWhiteSpace(course.Description) ? "(Không có)" : course.Description)}\n\n{view.DetailText}";
+                          $"{course.Name}\n\n" +
+                          $"Bắt đầu: {FormatDate(course.StartDate)}\n" +
+                          $"Kết thúc: {FormatDate(course.EndDate)}\n" +
+                          $"Trạng thái: {view.StatusText}\n" +
+                          $"Tiếp theo: {view.PrimaryActionText}\n" +
+                          $"Học viên: {course.StudentCount}\n" +
+                          (string.IsNullOrWhiteSpace(course.RejectionReason) ? string.Empty : $"Lý do từ chối: {course.RejectionReason}\n") +
+                          $"\nMô tả:\n{(string.IsNullOrWhiteSpace(course.Description) ? "(Không có)" : course.Description)}\n\n{view.DetailText}";
 
             MetaTheme.ShowModernDialog(info, "Chi tiết khóa học", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }

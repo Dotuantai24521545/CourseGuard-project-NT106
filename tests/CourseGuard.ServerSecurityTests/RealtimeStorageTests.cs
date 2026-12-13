@@ -87,15 +87,29 @@ static class RealtimeStorageTests
         var window = new ClassroomRoster<string>();
         var webrtc = Guid.NewGuid();
         var native = Guid.NewGuid();
+        var otherWebRtc = Guid.NewGuid();
+        var otherNative = Guid.NewGuid();
         var firstWebRtc = window.Add(webrtc, 5, 3, "webrtc", 32, channel: "webrtc");
         var firstNative = window.Add(native, 5, 3, "native", 32, channel: "native");
+        window.Add(otherWebRtc, 6, 3, "other-webrtc", 32, channel: "webrtc");
+        window.Add(otherNative, 6, 3, "other-native", 32, channel: "native");
         check(firstWebRtc.Accepted && firstNative.Accepted && firstNative.Replaced.Count == 0,
             "classroom: native form socket does not replace the WebRTC page socket of the same window");
+        check(window.Targets(webrtc, 3, null).SequenceEqual(new[] { "other-webrtc" }),
+            "classroom: WebRTC broadcast only targets WebRTC sockets (never native sockets)");
+        check(window.Targets(webrtc, 3, 6).SequenceEqual(new[] { "other-webrtc" }),
+            "classroom: targeted WebRTC signal reaches only the receiver's WebRTC socket");
+        check(window.Targets(native, 3, null).SequenceEqual(new[] { "other-native" }),
+            "classroom: native broadcast only targets native sockets");
+        var webRtcReconnect = window.Add(Guid.NewGuid(), 5, 3, "webrtc-2", 32, channel: "webrtc");
+        check(webRtcReconnect.Epoch > firstWebRtc.Epoch,
+            "classroom: reconnecting advances the connection epoch");
         var nativeReconnect = window.Add(Guid.NewGuid(), 5, 3, "native-2", 32, channel: "native");
-        check(nativeReconnect.Replaced.SequenceEqual(new[] { "native" }) && window.InSession(3).OrderBy(p => p).SequenceEqual(new[] { "native-2", "webrtc" }),
+        check(nativeReconnect.Replaced.SequenceEqual(new[] { "native" }) && window.InSession(3).OrderBy(p => p).SequenceEqual(new[] { "native-2", "other-native", "other-webrtc", "webrtc-2" }),
             "classroom: native reconnect replaces only the old native socket");
-        check(window.Remove(webrtc), "classroom: WebRTC page closing is a leave even while the native socket stays");
-        check(window.CloseSession(3).SequenceEqual(new[] { "native-2" }), "classroom: room close returns sockets of every channel");
+        check(!window.Remove(webrtc), "classroom: closing replaced WebRTC socket does not announce leave");
+        check(window.CloseSession(3).OrderBy(p => p).SequenceEqual(new[] { "native-2", "other-native", "other-webrtc", "webrtc-2" }),
+            "classroom: room close returns sockets of every channel");
 
         CloseSynchronization(check);
     }
@@ -258,6 +272,13 @@ static class RealtimeStorageTests
             && allowedStudent.Servers.Any(s => s.Username == $"{start.AddSeconds(3600).ToUnixTimeSeconds()}:u15-s42")
             && buildCalls == 1,
             "ice auth: authorized participant receives session-bound time-limited TURN credentials");
+
+        var staticTurn = IceServerConfig.Build("stun:a:3478", "turn:t:80,turns:t:443?transport=tcp", null, 0, 15, 42, start, "relay-user", "relay-pass");
+        var staticEntries = staticTurn.Servers.Where(s => s.Urls.StartsWith("turn", StringComparison.OrdinalIgnoreCase)).ToList();
+        check(staticEntries.Count == 2 && staticEntries.All(t => t.Username == "relay-user" && t.Credential == "relay-pass") && staticTurn.TurnExpiresAt is null,
+            "ice: managed TURN provider static credentials are used when WEBRTC_TURN_SECRET is absent");
+        check(IceServerConfig.Build("stun:a:3478", "turn:t:80", null, 0, 0, 42, start, "relay-user", "relay-pass").Servers.All(s => !s.Urls.StartsWith("turn")),
+            "ice: static TURN credentials are never issued without a valid user and session");
     }
 
 }

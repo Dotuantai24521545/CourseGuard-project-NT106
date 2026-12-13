@@ -143,7 +143,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
             };
             var lblWarning = new Label
             {
-                Text = "\u26a0\ufe0f M\u1eadt kh\u1ea9u c\u1ee7a b\u1ea1n l\u00e0 m\u1eadt kh\u1ea9u t\u1ea1m th\u1eddi. B\u1ea1n b\u1eaft bu\u1ed9c ph\u1ea3i \u0111\u1ed5i m\u1eadt kh\u1ea9u t\u1ea1i trang H\u1ed3 s\u01a1 \u0111\u1ec3 m\u1edf kh\u00f3a to\u00e0n b\u1ed9 ch\u1ee9c n\u0103ng h\u1ec7 th\u1ed1ng.",
+                Text = "C\u1ea3nh b\u00e1o: M\u1eadt kh\u1ea9u c\u1ee7a b\u1ea1n l\u00e0 m\u1eadt kh\u1ea9u t\u1ea1m th\u1eddi. B\u1ea1n b\u1eaft bu\u1ed9c ph\u1ea3i \u0111\u1ed5i m\u1eadt kh\u1ea9u t\u1ea1i trang H\u1ed3 s\u01a1 \u0111\u1ec3 m\u1edf kh\u00f3a to\u00e0n b\u1ed9 ch\u1ee9c n\u0103ng h\u1ec7 th\u1ed1ng.",
                 ForeColor = Color.FromArgb(255, 100, 100),
                 Font = AppFonts.Semibold(9.5f),
                 Dock = DockStyle.Fill,

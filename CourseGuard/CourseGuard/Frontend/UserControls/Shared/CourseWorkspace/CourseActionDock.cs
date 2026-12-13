@@ -190,22 +190,22 @@ public sealed class CourseActionDock : UserControl
         private static readonly Dictionary<string, (string Emoji, Color BgLight, Color BgDark)> ToolIconConfig =
             new(StringComparer.OrdinalIgnoreCase)
             {
-                { "lessons", ("📚", Color.FromArgb(237, 233, 254), Color.FromArgb(55, 48, 90)) },
-                { "lesson", ("📚", Color.FromArgb(237, 233, 254), Color.FromArgb(55, 48, 90)) },
-                { "materials", ("📄", Color.FromArgb(204, 251, 241), Color.FromArgb(20, 68, 60)) },
-                { "material", ("📄", Color.FromArgb(204, 251, 241), Color.FromArgb(20, 68, 60)) },
-                { "assignments", ("📝", Color.FromArgb(219, 234, 254), Color.FromArgb(23, 37, 84)) },
-                { "assignment", ("📝", Color.FromArgb(219, 234, 254), Color.FromArgb(23, 37, 84)) },
-                { "exams", ("📋", Color.FromArgb(254, 226, 226), Color.FromArgb(80, 20, 20)) },
-                { "exam", ("📋", Color.FromArgb(254, 226, 226), Color.FromArgb(80, 20, 20)) },
-                { "results", ("📊", Color.FromArgb(255, 237, 213), Color.FromArgb(80, 45, 10)) },
-                { "result", ("📊", Color.FromArgb(255, 237, 213), Color.FromArgb(80, 45, 10)) },
-                { "students", ("👥", Color.FromArgb(243, 232, 255), Color.FromArgb(60, 20, 90)) },
-                { "student", ("👥", Color.FromArgb(243, 232, 255), Color.FromArgb(60, 20, 90)) },
-                { "schedule", ("📅", Color.FromArgb(219, 234, 254), Color.FromArgb(20, 40, 90)) },
-                { "monitor", ("👁", Color.FromArgb(241, 245, 249), Color.FromArgb(38, 42, 55)) },
-                { "notifications", ("🔔", Color.FromArgb(254, 249, 195), Color.FromArgb(80, 60, 5)) },
-                { "notification", ("🔔", Color.FromArgb(254, 249, 195), Color.FromArgb(80, 60, 5)) }
+                { "lessons", ("BH", Color.FromArgb(237, 233, 254), Color.FromArgb(55, 48, 90)) },
+                { "lesson", ("BH", Color.FromArgb(237, 233, 254), Color.FromArgb(55, 48, 90)) },
+                { "materials", ("TL", Color.FromArgb(204, 251, 241), Color.FromArgb(20, 68, 60)) },
+                { "material", ("TL", Color.FromArgb(204, 251, 241), Color.FromArgb(20, 68, 60)) },
+                { "assignments", ("BT", Color.FromArgb(219, 234, 254), Color.FromArgb(23, 37, 84)) },
+                { "assignment", ("BT", Color.FromArgb(219, 234, 254), Color.FromArgb(23, 37, 84)) },
+                { "exams", ("KT", Color.FromArgb(254, 226, 226), Color.FromArgb(80, 20, 20)) },
+                { "exam", ("KT", Color.FromArgb(254, 226, 226), Color.FromArgb(80, 20, 20)) },
+                { "results", ("KQ", Color.FromArgb(255, 237, 213), Color.FromArgb(80, 45, 10)) },
+                { "result", ("KQ", Color.FromArgb(255, 237, 213), Color.FromArgb(80, 45, 10)) },
+                { "students", ("SV", Color.FromArgb(243, 232, 255), Color.FromArgb(60, 20, 90)) },
+                { "student", ("SV", Color.FromArgb(243, 232, 255), Color.FromArgb(60, 20, 90)) },
+                { "schedule", ("LH", Color.FromArgb(219, 234, 254), Color.FromArgb(20, 40, 90)) },
+                { "monitor", ("GS", Color.FromArgb(241, 245, 249), Color.FromArgb(38, 42, 55)) },
+                { "notifications", ("TB", Color.FromArgb(254, 249, 195), Color.FromArgb(80, 60, 5)) },
+                { "notification", ("TB", Color.FromArgb(254, 249, 195), Color.FromArgb(80, 60, 5)) }
             };
 
         protected override void OnMouseEnter(EventArgs e)

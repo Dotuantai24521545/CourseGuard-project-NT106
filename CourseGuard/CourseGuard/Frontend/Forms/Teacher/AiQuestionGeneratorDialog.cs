@@ -27,9 +27,9 @@ namespace CourseGuard.Frontend.Forms.Teacher
         private readonly NumericUpDown _numEasy = new() { Minimum = 0, Maximum = 20, Value = 3 };
         private readonly NumericUpDown _numMedium = new() { Minimum = 0, Maximum = 20, Value = 2 };
         private readonly NumericUpDown _numHard = new() { Minimum = 0, Maximum = 20, Value = 1 };
-        private readonly Button _btnOpenFile = TeacherTabChrome.SecondaryButton("📁 Chọn file (.txt)");
-        private readonly Button _btnGenerate = TeacherTabChrome.PrimaryButton("🤖 Sinh câu hỏi AI");
-        private readonly Button _btnSaveSelected = TeacherTabChrome.PrimaryButton("💾 Thêm câu đã chọn");
+        private readonly Button _btnOpenFile = TeacherTabChrome.SecondaryButton("Chọn file (.txt)");
+        private readonly Button _btnGenerate = TeacherTabChrome.PrimaryButton("Sinh câu hỏi AI");
+        private readonly Button _btnSaveSelected = TeacherTabChrome.PrimaryButton("Thêm câu đã chọn");
         private readonly Button _btnClose = TeacherTabChrome.SecondaryButton("Đóng");
         private readonly Label _lblStatus = new() { AutoSize = true, ForeColor = Color.LightGray };
         private readonly Label _lblQuestionCount = new() { AutoSize = true, Margin = new Padding(10, 9, 0, 0) };
@@ -44,7 +44,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
             _teacherId = teacherId;
             _examId = examId;
             _courseId = courseId;
-            Text = "🤖 Tạo câu hỏi bằng AI";
+            Text = "Tạo câu hỏi bằng AI";
             Width = 1000;
             Height = 680;
             BuildLayout();
@@ -238,7 +238,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
 
                 if (result.Count == 0)
                 {
-                    _lblStatus.Text = "❌ AI không trả về câu hỏi hợp lệ. Vui lòng thử lại hoặc rút gọn nội dung.";
+                    _lblStatus.Text = "AI không trả về câu hỏi hợp lệ. Vui lòng thử lại hoặc rút gọn nội dung.";
                     MessageBox.Show("Khởi tạo thất bại. Vui lòng kiểm tra kết nối mạng hoặc thử lại.", "Lỗi AI", MessageBoxButtons.OK, MessageBoxIcon.Error);
                     return;
                 }
@@ -262,7 +262,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
             {
                 if (!IsDisposed)
                 {
-                    _lblStatus.Text = "❌ Lỗi thực thi sinh câu hỏi AI.";
+                    _lblStatus.Text = "Lỗi thực thi sinh câu hỏi AI.";
                     MessageBox.Show(this, ex.Message, "Tạo câu hỏi AI", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
             }

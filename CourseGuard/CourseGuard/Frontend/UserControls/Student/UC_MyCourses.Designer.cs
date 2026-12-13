@@ -43,7 +43,7 @@ namespace CourseGuard.Frontend.UserControls.Student
             this.lblTitle.Name = "lblTitle";
             this.lblTitle.Size = new System.Drawing.Size(270, 37);
             this.lblTitle.TabIndex = 0;
-            this.lblTitle.Text = "\U0001F4DA Khóa học của tôi";
+            this.lblTitle.Text = "Khóa học của tôi";
             // 
             // lblFilterLabel
             // 
@@ -97,7 +97,7 @@ namespace CourseGuard.Frontend.UserControls.Student
             this.btnViewDetail.Name = "btnViewDetail";
             this.btnViewDetail.Size = new System.Drawing.Size(130, 35);
             this.btnViewDetail.TabIndex = 4;
-            this.btnViewDetail.Text = "📋 Chi tiết";
+            this.btnViewDetail.Text = "Chi tiết";
             this.btnViewDetail.UseVisualStyleBackColor = false;
             // 
             // btnDrop
@@ -112,7 +112,7 @@ namespace CourseGuard.Frontend.UserControls.Student
             this.btnDrop.Name = "btnDrop";
             this.btnDrop.Size = new System.Drawing.Size(140, 35);
             this.btnDrop.TabIndex = 5;
-            this.btnDrop.Text = "✕ Hủy / Rút";
+            this.btnDrop.Text = "Hủy / Rút";
             this.btnDrop.UseVisualStyleBackColor = false;
             // 
             // dgvMyCourses

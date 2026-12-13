@@ -5951,6 +5951,22 @@ Run("theme tokens unify light mode palette and tab cache reuses controls", () =>
     AssertTrue(ReferenceEquals(tabA, tabA2), "DashboardTabCache must reuse cached UserControl instance");
     AssertTrue(tabA.Visible && !tabB.Visible, "Only active cached tab should remain visible");
 });
+Run("frontend contains zero emoji literals or escapes", () =>
+{
+    string frontendDir = Path.Combine(RepoRoot(), "CourseGuard", "CourseGuard", "Frontend");
+    var literalEmoji = new System.Text.RegularExpressions.Regex(@"[\u2300-\u23FF\u2600-\u27BF\u2B50-\u2B55\uFE0F]|[\uD83C-\uDBFF][\uDC00-\uDFFF]");
+    var escapeEmoji = new System.Text.RegularExpressions.Regex(@"\\u(?:2[367][0-9a-fA-F]{2}|D83[C-F]|FE0F)|\\U0001[0-9a-fA-F]{4}", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    string[] exts = { ".cs", ".js", ".html", ".css" };
+    var offenders = new List<string>();
+    foreach (string file in Directory.EnumerateFiles(frontendDir, "*.*", SearchOption.AllDirectories))
+    {
+        if (!exts.Contains(Path.GetExtension(file), StringComparer.OrdinalIgnoreCase)) continue;
+        string text = File.ReadAllText(file);
+        if (literalEmoji.IsMatch(text) || escapeEmoji.IsMatch(text))
+            offenders.Add(Path.GetRelativePath(frontendDir, file));
+    }
+    AssertTrue(offenders.Count == 0, "Frontend must not contain emoji characters: " + string.Join(", ", offenders));
+});
 TestRunner.PrintSummary();
 
 Console.WriteLine(Environment.ExitCode == 0 ? "Feature tests passed." : "Feature tests failed.");

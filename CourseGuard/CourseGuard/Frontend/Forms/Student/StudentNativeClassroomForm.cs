@@ -325,7 +325,7 @@ namespace CourseGuard.Frontend.Forms.Student
                 Left = _studentPreviewPanel.Width - 46,
                 Top = 6,
                 Anchor = AnchorStyles.Top | AnchorStyles.Right,
-                Text = "✋",
+                Text = "Giơ tay",
                 TextAlign = ContentAlignment.MiddleCenter,
                 Font = new Font(AppFonts.Body.FontFamily, 19F, FontStyle.Bold),
                 ForeColor = Color.FromArgb(15, 23, 42),
@@ -473,7 +473,7 @@ namespace CourseGuard.Frontend.Forms.Student
 
             _btnCamera = CreateActionButton("Bật Camera", AppColors.AccentBlue);
             _btnMic = CreateActionButton("Tắt Mic", AppColors.Warning);
-            _btnRaiseHand = CreateActionButton("✋ Giơ tay", Color.FromArgb(245, 158, 11));
+            _btnRaiseHand = CreateActionButton("Giơ tay", Color.FromArgb(245, 158, 11));
             _btnToggleChat = CreateActionButton("Chat lớp học", Color.FromArgb(88, 28, 135));
             _btnShareScreen = CreateActionButton("Share màn hình", Color.FromArgb(139, 92, 246));
             _btnRaiseHand.Width = 158;
@@ -953,7 +953,7 @@ namespace CourseGuard.Frontend.Forms.Student
             _btnShareScreen.Text = "Share màn hình";
             if (_btnRaiseHand != null && !_btnRaiseHand.IsDisposed)
             {
-                _btnRaiseHand.Text = _isHandRaised ? "✋ Hạ tay" : "✋ Giơ tay";
+                _btnRaiseHand.Text = _isHandRaised ? "Hạ tay" : "Giơ tay";
                 _btnRaiseHand.BackColor = _isHandRaised ? AppColors.Warning : Color.FromArgb(245, 158, 11);
                 _btnRaiseHand.ForeColor = _isHandRaised ? Color.FromArgb(15, 23, 42) : Color.White;
                 _controlToolTip?.SetToolTip(_btnRaiseHand, _isHandRaised ? "Hạ tay" : "Giơ tay để xin phát biểu");
@@ -1162,6 +1162,28 @@ namespace CourseGuard.Frontend.Forms.Student
         /// <summary>The page reports which devices actually started, so the buttons match reality.</summary>
         private void HandleLocalMediaStateEvent(WebRtcClassroomEventArgs e)
         {
+            if (string.Equals(e.EventName, "meet-action", StringComparison.OrdinalIgnoreCase))
+            {
+                string? action = e.Payload.TryGetProperty("action", out var actionEl) ? actionEl.GetString() : null;
+                if (string.Equals(action, "leave", StringComparison.OrdinalIgnoreCase))
+                {
+                    this.InvokeIfRequired(Close);
+                }
+                else if (string.Equals(action, "copy-room", StringComparison.OrdinalIgnoreCase)
+                    && e.Payload.TryGetProperty("roomCode", out var codeEl))
+                {
+                    string? code = codeEl.GetString();
+                    if (!string.IsNullOrWhiteSpace(code))
+                    {
+                        this.InvokeIfRequired(() =>
+                        {
+                            try { Clipboard.SetText(code); } catch { }
+                            SafeAddEvent($"Đã sao chép mã phòng: {code}");
+                        });
+                    }
+                }
+                return;
+            }
             if (string.Equals(e.EventName, "room-closed", StringComparison.OrdinalIgnoreCase))
             {
                 this.InvokeIfRequired(CloseBecauseClassEnded);
@@ -1667,7 +1689,7 @@ namespace CourseGuard.Frontend.Forms.Student
                 Left = tile.Width - 32,
                 Top = 4,
                 Anchor = AnchorStyles.Top | AnchorStyles.Right,
-                Text = "✋",
+                Text = "Giơ tay",
                 TextAlign = ContentAlignment.MiddleCenter,
                 Font = new Font(AppFonts.Body.FontFamily, 14F, FontStyle.Bold),
                 ForeColor = Color.FromArgb(15, 23, 42),
