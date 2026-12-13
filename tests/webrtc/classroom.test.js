@@ -220,7 +220,7 @@ async function loadClassroom(role, devices, extraConfig = {}) {
         async stop() { }
     }
     const sandbox = {
-        console, setTimeout: (fn, ms) => setTimeout(fn, ms === 2500 || ms === 12000 ? 60 : ms), clearTimeout, Promise,
+        console, setTimeout: (fn, ms) => setTimeout(fn, (ms === 2500 || ms === 12000 || (extraConfig._fastRelayFallback && ms === 6000)) ? 60 : ms), clearTimeout, Promise,
         document,
         navigator: {
             mediaDevices: {
@@ -847,6 +847,27 @@ async function mediaRelayFallbackActivatesOnIceFailureAndStopsOnRecovery() {
         `relayStarted=${relayStarted}, hasRelayFrame=${hasRelayFrame}, spoofBlocked=${spoofBlocked}, relayStopped=${relayStopped}, relayCleared=${relayCleared}`);
 }
 
+async function mediaRelayFallbackActivatesOnStalledConnectingPeer() {
+    const page = await loadClassroom("teacher", ["audio", "video"], { _fastRelayFallback: true });
+    page.deliver(fromStudent("participant-join", { n: "S", r: "student", c: 1, m: 1 }));
+    await delay(20);
+    const peer = page.peers[0];
+    peer.connectionState = "connecting";
+    peer.onconnectionstatechange?.();
+    await delay(100);
+
+    const relayStarted = page.sent.some((s) => s.type === "media-relay-start" && s.receiverId === "2");
+    peer.connectionState = "connected";
+    peer.onconnectionstatechange?.();
+    await delay(30);
+    const relayStopped = page.sent.some((s) => s.type === "media-relay-stop" && s.receiverId === "2");
+    await page.api.cleanup();
+
+    check(relayStarted && relayStopped,
+        "classroom: activates media relay fallback when peer stalls in connecting state",
+        `relayStarted=${relayStarted}, relayStopped=${relayStopped}`);
+}
+
 (async () => {
     await overlappingOffersAndCandidates();
     await teacherWithoutMicrophoneStillReceivesAudio();
@@ -873,6 +894,7 @@ async function mediaRelayFallbackActivatesOnIceFailureAndStopsOnRecovery() {
     await iceRestartRetriesMoreThanOnceOnRepeatedFailure();
     await relaySignalingDropsStaleHandshakeSignalsWhileOffline();
     await mediaRelayFallbackActivatesOnIceFailureAndStopsOnRecovery();
+    await mediaRelayFallbackActivatesOnStalledConnectingPeer();
     console.log(failed ? `RESULT: ${failed} failed.` : "RESULT: all classroom page tests passed.");
     process.exit(failed ? 1 : 0);
 })();

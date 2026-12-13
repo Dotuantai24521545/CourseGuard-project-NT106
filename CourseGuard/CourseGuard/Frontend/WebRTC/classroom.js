@@ -20,6 +20,7 @@
     const CAMERA_MAX_BITRATE = 450_000;
     const OFFER_RETRY_MS = 2500;
     const ICE_CONNECT_TIMEOUT_MS = 12000;
+    const RELAY_FALLBACK_DELAY_MS = 6000;
     const MAX_OFFER_RETRIES = 3;
     const MAX_ICE_RESTARTS = 3;
     const MAX_REPLAY_CANDIDATES = 32;
@@ -748,6 +749,11 @@
 
         state.peers.set(key, peer);
         peer.replayCandidates = [];
+        peer.relayFallbackTimer = window.setTimeout(() => {
+            if (state.peers.get(key) === peer && peer.connectionState !== "connected") {
+                activateMediaRelayForPeer(key);
+            }
+        }, RELAY_FALLBACK_DELAY_MS);
 
         const tracks = state.localStream?.getTracks() || [];
         for (const track of tracks) {
@@ -825,6 +831,7 @@
             post("peer-state", { userId: key, state: status });
             if (status === "connected") {
                 window.clearTimeout(peer.connectTimer);
+                window.clearTimeout(peer.relayFallbackTimer);
                 peer._courseGuardIceRestartCount = 0;
                 deactivateMediaRelayForPeer(key);
                 void limitCameraBitrate(peer, key);
@@ -835,7 +842,11 @@
                     }
                 }, 5000);
             } else if (status === "failed" || status === "disconnected") {
-                if (status === "failed") void reportPeerStats(key, peer, status);
+                if (status === "failed") {
+                    window.clearTimeout(peer.relayFallbackTimer);
+                    activateMediaRelayForPeer(key);
+                    void reportPeerStats(key, peer, status);
+                }
                 watchPeerConnection(key, peer, OFFER_RETRY_MS);
             }
             renderLayout();
@@ -1031,16 +1042,27 @@
     function captureLocalFrameDataUrl() {
         if (!state.localStream || typeof document?.createElement !== "function") return null;
         try {
-            if (!state.relayVideoSource) {
-                const v = document.createElement("video");
-                v.muted = true;
-                v.playsInline = true;
-                v.autoplay = true;
-                v.srcObject = state.localStream;
-                void v.play?.()?.catch?.(() => { });
-                state.relayVideoSource = v;
+            const localKey = makePeerKey(state.config?.userId || "local");
+            const localTileVideo = state.tileCache.get(localKey)?.querySelector?.("video");
+            let video = null;
+            if (localTileVideo
+                && (localTileVideo.readyState === undefined || localTileVideo.readyState >= 2)
+                && (localTileVideo.videoWidth === undefined || localTileVideo.videoWidth > 0)) {
+                video = localTileVideo;
+            } else {
+                if (!state.relayVideoSource) {
+                    const v = document.createElement("video");
+                    v.muted = true;
+                    v.playsInline = true;
+                    v.autoplay = true;
+                    state.relayVideoSource = v;
+                }
+                if (state.relayVideoSource.srcObject !== state.localStream) {
+                    state.relayVideoSource.srcObject = state.localStream;
+                    void state.relayVideoSource.play?.()?.catch?.(() => { });
+                }
+                video = state.relayVideoSource;
             }
-            const video = state.relayVideoSource;
             if (!video || (video.readyState !== undefined && video.readyState < 2)) return null;
             if (!state.relayCanvas) {
                 const c = document.createElement("canvas");
@@ -1611,6 +1633,7 @@
         if (track) {
             for (const [key, peer] of state.peers)
                 if (peer.connectionState === "connected") void limitCameraBitrate(peer, key);
+            if (state.relayPeers.size > 0) ensureRelayCaptureLoop();
         }
         post("camera-state", { enabled: state.cameraEnabled });
         renderLayout();
@@ -1731,6 +1754,7 @@
         if (peer) {
             window.clearTimeout(peer.offerTimer);
             window.clearTimeout(peer.connectTimer);
+            window.clearTimeout(peer.relayFallbackTimer);
             peer.onicecandidate = null;
             peer.ontrack = null;
             peer.onnegotiationneeded = null;
