@@ -81,13 +81,11 @@ namespace CourseGuard.Frontend.Theme
         private int _notificationCount = 0;
         private List<string> _notificationPreviewItems = new();
         
-        private Rectangle _themeRect;
         private Rectangle _notificationRect;
         private Rectangle _accountRect;
         private Rectangle _searchRect;
         private Rectangle _searchIconRect;
         private Rectangle _breadcrumbParentRect;
-        private bool _hoverTheme;
         private bool _hoverNotification;
         private bool _hoverAccount;
         private bool _hoverBreadcrumbParent;
@@ -104,8 +102,6 @@ namespace CourseGuard.Frontend.Theme
         private string _currentAvatarPath = string.Empty;
 
         public event EventHandler? LogoutRequested;
-
-        public event EventHandler? ThemeToggled;
 
         public event EventHandler<TopbarNavigationRequestedEventArgs>? NavigationRequested;
 
@@ -286,9 +282,9 @@ namespace CourseGuard.Frontend.Theme
             using (SolidBrush textSecondary = new SolidBrush(AppColors.TextSecondary))
             using (SolidBrush textMuted = new SolidBrush(AppColors.TextMuted))
             using (SolidBrush accentBrush = new SolidBrush(AppColors.AccentBlue))
+            using (StringFormat sfCenter = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            using (StringFormat sfLeft = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center })
             {
-                StringFormat sfCenter = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-                StringFormat sfLeft = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center };
 
                 // 2. Left side: Logo + Brand
                 Rectangle logoRect = new Rectangle(20, 10, 40, 40);
@@ -386,47 +382,34 @@ namespace CourseGuard.Frontend.Theme
                         g.FillEllipse(dangerBrush, badgeRect);
                     }
                 }
-
-                // Dark/Light Toggle Icon
-                rx -= 10;
-                rx -= 32;
-                Rectangle themeRect = new Rectangle(rx, 14, 32, 32);
-                _themeRect = themeRect;
-                if (_hoverTheme)
-                    GraphicsHelpers.FillRoundedRect(g, themeRect, 8, AppColors.BgCardHover);
-                DrawThemeIcon(g, themeRect, AppColors.TextSecondary);
             }
         }
 
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
-            bool nextHoverTheme = _themeRect.Contains(e.Location);
             bool nextHoverNotification = _notificationRect.Contains(e.Location);
             bool nextHoverAccount = _accountRect.Contains(e.Location);
             bool nextHoverSearch = _useStudentTopbar && _searchRect.Contains(e.Location);
             bool nextHoverBreadcrumbParent = _useStudentTopbar && _breadcrumbParentRect.Contains(e.Location);
-            this.Cursor = (nextHoverTheme || nextHoverNotification || nextHoverAccount || nextHoverSearch || nextHoverBreadcrumbParent) ? Cursors.Hand : Cursors.Default;
+            this.Cursor = (nextHoverNotification || nextHoverAccount || nextHoverSearch || nextHoverBreadcrumbParent) ? Cursors.Hand : Cursors.Default;
 
-            if (nextHoverTheme != _hoverTheme
-                || nextHoverNotification != _hoverNotification
+            if (nextHoverNotification != _hoverNotification
                 || nextHoverAccount != _hoverAccount
                 || nextHoverBreadcrumbParent != _hoverBreadcrumbParent)
             {
-                _hoverTheme = nextHoverTheme;
                 _hoverNotification = nextHoverNotification;
                 _hoverAccount = nextHoverAccount;
                 _hoverBreadcrumbParent = nextHoverBreadcrumbParent;
                 Invalidate();
             }
 
-            UpdateHoverLabel(e.Location, nextHoverTheme, nextHoverNotification, nextHoverAccount, nextHoverSearch, nextHoverBreadcrumbParent);
+            UpdateHoverLabel(e.Location, nextHoverNotification, nextHoverAccount, nextHoverSearch, nextHoverBreadcrumbParent);
         }
 
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
-            _hoverTheme = false;
             _hoverNotification = false;
             _hoverAccount = false;
             _hoverBreadcrumbParent = false;
@@ -443,32 +426,6 @@ namespace CourseGuard.Frontend.Theme
             {
                 HideFloatingLabel();
                 BreadcrumbBackRequested?.Invoke(this, EventArgs.Empty);
-            }
-            else if (_themeRect.Contains(e.Location))
-            {
-                HideFloatingLabel();
-                AppColors.IsDarkMode = !AppColors.IsDarkMode;
-
-                Form? parentForm = this.FindForm();
-                if (parentForm != null)
-                {
-                    AppColors.ExecuteWithFrozenRedraw(parentForm, () =>
-                    {
-                        parentForm.BackColor = AppColors.BgBase;
-                        parentForm.ForeColor = AppColors.TextPrimary;
-                        AppColors.ApplyTheme(parentForm);
-                        BackColor = AppColors.BgCard;
-                        ApplyChildTheme();
-                    });
-                }
-                else
-                {
-                    BackColor = AppColors.BgCard;
-                    ApplyChildTheme();
-                    Invalidate();
-                }
-
-                ThemeToggled?.Invoke(this, EventArgs.Empty);
             }
             else if (_useStudentTopbar && _notificationRect.Contains(e.Location))
             {
@@ -524,8 +481,8 @@ namespace CourseGuard.Frontend.Theme
             using Font logoFont = AppFonts.Semibold(15f);
             using Font titleFont = AppFonts.Semibold(9f);
 
-            StringFormat sfCenter = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-            StringFormat sfLeft = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center };
+            using StringFormat sfCenter = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+            using StringFormat sfLeft = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center };
 
             Rectangle logoRect = new Rectangle(18, y + 1, 40, 40);
             GraphicsHelpers.FillRoundedRect(g, logoRect, 10, AppColors.AccentBlue);
@@ -666,13 +623,6 @@ namespace CourseGuard.Frontend.Theme
             DrawBellIcon(g, _notificationRect, AppColors.TextSecondary);
             if (_notificationCount > 0)
                 DrawCountBadge(g, new Rectangle(_notificationRect.Right - 16, _notificationRect.Top + 3, 18, 18), _notificationCount);
-            rx -= compact ? 4 : 8;
-
-            rx -= iconSize;
-            _themeRect = new Rectangle(rx, y + (StudentActionHeight - 42) / 2, iconSize, 42);
-            if (_hoverTheme)
-                GraphicsHelpers.FillRoundedRect(g, _themeRect, 10, AppColors.BgCardHover);
-            DrawThemeIcon(g, _themeRect, AppColors.TextSecondary);
             rx -= compact ? 6 : 10;
 
             int connectionWidth = ultraCompact ? 0 : compact ? 82 : 112;
@@ -704,7 +654,7 @@ namespace CourseGuard.Frontend.Theme
             if (_searchRect.IsEmpty)
                 return;
 
-            Color bg = AppColors.IsDarkMode ? AppColors.BgInput : ColorTranslator.FromHtml("#F8FAFC");
+            Color bg = ColorTranslator.FromHtml("#F8FAFC");
             GraphicsHelpers.FillRoundedRect(g, _searchRect, 12, bg);
             GraphicsHelpers.DrawRoundedBorder(g, _searchRect, 12, AppColors.Border, 1f);
             _searchIconRect = new Rectangle(_searchRect.Left + 10, _searchRect.Top + (_searchRect.Height - 20) / 2, 20, 20);
@@ -715,7 +665,7 @@ namespace CourseGuard.Frontend.Theme
         private void DrawExamChip(Graphics g, Rectangle rect)
         {
             bool hasExam = _openExamCount > 0;
-            Color bg = hasExam ? AppColors.WarningSoft : (AppColors.IsDarkMode ? AppColors.BgCardHover : ColorTranslator.FromHtml("#F1F5F9"));
+            Color bg = hasExam ? AppColors.WarningSoft : ColorTranslator.FromHtml("#F1F5F9");
             Color fg = hasExam ? AppColors.Warning : AppColors.TextSecondary;
             string text = rect.Width < 130
                 ? (hasExam ? $"Bài thi: {_openExamCount}" : "Không có bài")
@@ -723,7 +673,8 @@ namespace CourseGuard.Frontend.Theme
             GraphicsHelpers.FillRoundedRect(g, rect, 10, bg);
             using SolidBrush brush = new SolidBrush(fg);
             using Font font = AppFonts.Semibold(9f);
-            g.DrawString(text, font, brush, rect, new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center });
+            using StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+            g.DrawString(text, font, brush, rect, sf);
         }
 
         private void DrawConnectionChip(Graphics g, Rectangle rect)
@@ -732,12 +683,12 @@ namespace CourseGuard.Frontend.Theme
             string text = rect.Width < 80
                 ? (_isOnline ? "Online" : "Offline")
                 : (_isOnline ? "Online" : "Mất kết nối");
-            GraphicsHelpers.FillRoundedRect(g, rect, 10, AppColors.IsDarkMode ? AppColors.BgCardHover : ColorTranslator.FromHtml("#F8FAFC"));
+            GraphicsHelpers.FillRoundedRect(g, rect, 10, ColorTranslator.FromHtml("#F8FAFC"));
             using SolidBrush dotBrush = new SolidBrush(dot);
             using SolidBrush textBrush = new SolidBrush(AppColors.TextPrimary);
+            using StringFormat sf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center };
             g.FillEllipse(dotBrush, rect.Left + 12, rect.Top + (rect.Height - 8) / 2, 8, 8);
-            g.DrawString(text, AppFonts.Button, textBrush, new RectangleF(rect.Left + 26, rect.Top, rect.Width - 28, rect.Height),
-                new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center });
+            g.DrawString(text, AppFonts.Button, textBrush, new RectangleF(rect.Left + 26, rect.Top, rect.Width - 28, rect.Height), sf);
         }
 
         private void DrawCountBadge(Graphics g, Rectangle rect, int count)
@@ -745,8 +696,9 @@ namespace CourseGuard.Frontend.Theme
             GraphicsHelpers.FillRoundedRect(g, rect, 9, AppColors.Danger);
             using SolidBrush brush = new SolidBrush(Color.White);
             using Font font = AppFonts.Semibold(7f);
+            using StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
             string text = count > 9 ? "9+" : count.ToString();
-            g.DrawString(text, font, brush, rect, new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center });
+            g.DrawString(text, font, brush, rect, sf);
         }
 
         private void DrawSearchIcon(Graphics g, Rectangle bounds, Color color)
@@ -1048,6 +1000,8 @@ namespace CourseGuard.Frontend.Theme
 
         private void BuildMenus()
         {
+            _notificationMenu?.Dispose();
+            _accountMenu?.Dispose();
             _notificationMenu = new ContextMenuStrip();
             _accountMenu = new ContextMenuStrip();
 
@@ -1096,15 +1050,13 @@ namespace CourseGuard.Frontend.Theme
             NavigationRequested?.Invoke(this, new TopbarNavigationRequestedEventArgs("H\u1ed3 s\u01a1", focusSecurity));
         }
 
-        private void UpdateHoverLabel(Point mouseLocation, bool hoverTheme, bool hoverNotification, bool hoverAccount, bool hoverSearch, bool hoverBreadcrumbParent)
+        private void UpdateHoverLabel(Point mouseLocation, bool hoverNotification, bool hoverAccount, bool hoverSearch, bool hoverBreadcrumbParent)
         {
             string label = string.Empty;
             Rectangle anchor = Rectangle.Empty;
 
             if (hoverBreadcrumbParent)
                 label = "Quay về khóa học";
-            else if (hoverTheme)
-                label = AppColors.IsDarkMode ? "Chuyển sang Light" : "Chuyển sang Dark";
             else if (_useStudentTopbar && hoverNotification)
                 label = "Thông báo";
             else if (_useStudentTopbar && hoverAccount)
@@ -1114,8 +1066,6 @@ namespace CourseGuard.Frontend.Theme
 
             if (hoverBreadcrumbParent)
                 anchor = _breadcrumbParentRect;
-            else if (hoverTheme)
-                anchor = _themeRect;
             else if (_useStudentTopbar && hoverNotification)
                 anchor = _notificationRect;
             else if (_useStudentTopbar && hoverAccount)
@@ -1199,32 +1149,6 @@ namespace CourseGuard.Frontend.Theme
             g.FillEllipse(brush, r.Left + 8, r.Bottom - 2, 3, 3);
         }
 
-        private static void DrawThemeIcon(Graphics g, Rectangle bounds, Color color)
-        {
-            Rectangle r = CenterSquare(bounds, 18);
-            using Pen pen = CreateIconPen(color);
-            using SolidBrush brush = new SolidBrush(color);
-
-            if (AppColors.IsDarkMode)
-            {
-                g.DrawEllipse(pen, r.Left + 5, r.Top + 5, 8, 8);
-                Point center = new Point(r.Left + 9, r.Top + 9);
-                for (int i = 0; i < 8; i++)
-                {
-                    double angle = Math.PI * 2 * i / 8;
-                    Point p1 = new Point(center.X + (int)(Math.Cos(angle) * 7), center.Y + (int)(Math.Sin(angle) * 7));
-                    Point p2 = new Point(center.X + (int)(Math.Cos(angle) * 9), center.Y + (int)(Math.Sin(angle) * 9));
-                    g.DrawLine(pen, p1, p2);
-                }
-            }
-            else
-            {
-                g.FillEllipse(brush, r.Left + 4, r.Top + 3, 10, 12);
-                using SolidBrush cutout = new SolidBrush(AppColors.BgCard);
-                g.FillEllipse(cutout, r.Left + 8, r.Top + 1, 10, 13);
-            }
-        }
-
         private static Pen CreateIconPen(Color color)
         {
             return new Pen(color, 1.8f)
@@ -1261,6 +1185,8 @@ namespace CourseGuard.Frontend.Theme
                 _avatarLoadCts = null;
                 _avatarImageLoader.Dispose();
                 AvatarImage = null;
+                _quickSearchDebounceTimer.Stop();
+                _quickSearchDebounceTimer.Dispose();
                 _notificationMenu.Dispose();
                 _accountMenu.Dispose();
                 _searchMenu.Dispose();

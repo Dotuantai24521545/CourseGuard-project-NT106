@@ -10,10 +10,15 @@ namespace CourseGuard.Frontend.Forms.Teacher
 {
     public class ThemedDialogBase : Form
     {
-        [DllImport("dwmapi.dll")]
-        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
-
         private const int CornerRadius = 18;
+        private static readonly Pen CloseIconPen = new(AppColors.TextPrimary, 2.2f)
+        {
+            StartCap = LineCap.Round,
+            EndCap = LineCap.Round
+        };
+        private static readonly Pen FooterDividerPen = new(AppColors.Border, 1f);
+        private static readonly SolidBrush CardFillBrush = new(AppColors.BgCard);
+        private static readonly Pen CardBorderPen = new(AppColors.BorderStrong, 1f);
         private readonly TableLayoutPanel _root;
         private readonly Panel _contentPanel;
         private readonly TableLayoutPanel _footerPanel;
@@ -113,7 +118,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
             {
                 Anchor = AnchorStyles.None,
                 Size = new Size(30, 30),
-                BackColor = AppColors.IsDarkMode ? Color.FromArgb(78, 91, 111) : Color.FromArgb(229, 231, 235),
+                BackColor = Color.FromArgb(229, 231, 235),
                 Cursor = Cursors.Hand,
                 TabStop = false,
                 Margin = Padding.Empty,
@@ -122,16 +127,11 @@ namespace CourseGuard.Frontend.Forms.Teacher
             closeButton.Paint += (_, e) =>
             {
                 e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                using var pen = new Pen(AppColors.TextPrimary, 2.2f)
-                {
-                    StartCap = LineCap.Round,
-                    EndCap = LineCap.Round
-                };
-                e.Graphics.DrawLine(pen, 10, 10, 20, 20);
-                e.Graphics.DrawLine(pen, 20, 10, 10, 20);
+                e.Graphics.DrawLine(CloseIconPen, 10, 10, 20, 20);
+                e.Graphics.DrawLine(CloseIconPen, 20, 10, 10, 20);
             };
-            closeButton.MouseEnter += (_, _) => closeButton.BackColor = AppColors.IsDarkMode ? Color.FromArgb(95, 108, 132) : Color.FromArgb(209, 213, 219);
-            closeButton.MouseLeave += (_, _) => closeButton.BackColor = AppColors.IsDarkMode ? Color.FromArgb(78, 91, 111) : Color.FromArgb(229, 231, 235);
+            closeButton.MouseEnter += (_, _) => closeButton.BackColor = Color.FromArgb(209, 213, 219);
+            closeButton.MouseLeave += (_, _) => closeButton.BackColor = Color.FromArgb(229, 231, 235);
             closeButton.MouseDown += (_, _) => closeButton.BackColor = AppColors.BgElevated;
             closeButton.Resize += (_, _) =>
             {
@@ -170,8 +170,7 @@ namespace CourseGuard.Frontend.Forms.Teacher
             };
             _footerPanel.Paint += (_, e) =>
             {
-                using var pen = new Pen(AppColors.Border, 1f);
-                e.Graphics.DrawLine(pen, 1, 0, _footerPanel.Width - 1, 0);
+                e.Graphics.DrawLine(FooterDividerPen, 1, 0, _footerPanel.Width - 1, 0);
             };
             _root.Controls.Add(_footerPanel, 0, 3);
 
@@ -189,10 +188,8 @@ namespace CourseGuard.Frontend.Forms.Teacher
             float clampedRadius = Math.Min(CornerRadius, Math.Min(borderRect.Width, borderRect.Height) / 2f);
 
             using var path = GraphicsHelpers.RoundedRectF(borderRect, clampedRadius);
-            using var bgBrush = new SolidBrush(AppColors.BgCard);
-            e.Graphics.FillPath(bgBrush, path);
-            using var pen = new Pen(AppColors.BorderStrong, 1f);
-            e.Graphics.DrawPath(pen, path);
+            e.Graphics.FillPath(CardFillBrush, path);
+            e.Graphics.DrawPath(CardBorderPen, path);
         }
 
         protected override void OnShown(EventArgs e)
@@ -221,11 +218,6 @@ namespace CourseGuard.Frontend.Forms.Teacher
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            if (Environment.OSVersion.Version.Major >= 10 && AppColors.IsDarkMode)
-            {
-                int useImmersiveDarkMode = 1;
-                DwmSetWindowAttribute(Handle, 20, ref useImmersiveDarkMode, sizeof(int));
-            }
             ApplyRoundedRegion();
         }
 

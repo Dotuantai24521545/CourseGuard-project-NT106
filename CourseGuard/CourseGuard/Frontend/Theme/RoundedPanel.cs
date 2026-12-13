@@ -105,17 +105,15 @@ namespace CourseGuard.Frontend.Theme
             RectangleF borderRect = new RectangleF(0.5f, 0.5f, this.Width - 1f, this.Height - 1f);
             float clampedRadius = Math.Min(_cornerRadius, Math.Min(borderRect.Width, borderRect.Height) / 2f);
 
-            using (var fillPath = GraphicsHelpers.RoundedRectF(borderRect, clampedRadius))
-            using (var fillBrush = new SolidBrush(_fillColor))
-                e.Graphics.FillPath(fillBrush, fillPath);
+            using (var cardPath = GraphicsHelpers.RoundedRectF(borderRect, clampedRadius))
+            {
+                using (var fillBrush = new SolidBrush(_fillColor))
+                    e.Graphics.FillPath(fillBrush, cardPath);
+                using (var borderPen = new Pen(_borderColor, 1f))
+                    e.Graphics.DrawPath(borderPen, cardPath);
+            }
 
-            using (var borderPath = GraphicsHelpers.RoundedRectF(borderRect, clampedRadius))
-            using (var borderPen = new Pen(_borderColor, 1f))
-                e.Graphics.DrawPath(borderPen, borderPath);
-
-            // Step 4: Raise the Paint event so child controls can still subscribe.
-            // Use the protected OnPaint pattern without calling base.
-            // (We skip base.OnPaint to avoid the default background repaint.)
+            base.OnPaint(e);
         }
 
         /// <summary>

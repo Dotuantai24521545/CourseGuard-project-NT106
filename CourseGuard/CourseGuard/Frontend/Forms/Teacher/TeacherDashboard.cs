@@ -122,11 +122,6 @@ namespace CourseGuard.Frontend.Forms.Teacher
                 NotificationPreviewItems = Array.Empty<string>()
             };
             _ = RefreshTopbarMetricsAsync();
-            _topbar.ThemeToggled += (_, _) =>
-            {
-                _tabCache?.OnThemeToggled();
-                _sidebar.Invalidate(true);
-            };
             _topbar.LogoutRequested += (_, _) => LogoutCurrentUser();
             _topbar.NavigationRequested += Topbar_NavigationRequested;
             _topbar.QuickSearchRequested += Topbar_QuickSearchRequested;

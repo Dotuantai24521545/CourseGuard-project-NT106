@@ -107,11 +107,6 @@ namespace CourseGuard.Frontend.Forms.Student
                 NotificationCount = notificationCount,
                 NotificationPreviewItems = BuildNotificationPreviewItems(notifications)
             };
-            _topbar.ThemeToggled += (_, _) =>
-            {
-                _tabCache?.OnThemeToggled();
-                _sidebar.Invalidate(true);
-            };
             _topbar.LogoutRequested += (_, _) => LogoutCurrentUser();
             _topbar.NavigationRequested += Topbar_NavigationRequested;
             _topbar.QuickSearchRequested += Topbar_QuickSearchRequested;

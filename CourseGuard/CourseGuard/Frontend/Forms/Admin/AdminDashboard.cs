@@ -70,11 +70,6 @@ namespace CourseGuard.Frontend.Forms.Admin
             // mainboard (from Designer) fills remaining space under topbar
             mainboard.Dock = DockStyle.Fill;
             _tabCache = new DashboardTabCache(mainboard);
-            _topbar.ThemeToggled += (_, _) =>
-            {
-                _tabCache.OnThemeToggled();
-                _sidebar.Invalidate(true);
-            };
 
             // Assemble: topbar on top, mainboard fills below
             _rightPanel.Controls.Add(mainboard);   // Fill goes first in Controls
